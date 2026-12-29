@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>LLM Trace · 调用记录</title>
+    <link rel="stylesheet" href="style.css?v=2.1.0" />
+    <script defer src="icons.js?v=2.1.0"></script>
+    <script defer src="common.js?v=2.1.0"></script>
+    <script defer src="detail.js?v=2.1.0"></script>
+    <script defer src="panels.js?v=2.1.0"></script>
+    <script defer src="ledger.js?v=2.1.0"></script>
+    <script defer src="app.js?v=2.1.0"></script>
+  </head>
+  <body>
+    <a href="#content" class="skip">跳到当前内容</a>
+    <div id="shell">
+      <aside id="rail">
+        <div id="brand"></div>
+        <nav id="nav" aria-label="主菜单"></nav>
+        <div id="sidebarInfo"></div>
+      </aside>
+      <main>
+        <header id="header"></header>
+        <div id="mobileNav"></div>
+        <div id="banner" role="status"></div>
+        <div id="refreshState" role="status"></div>
+        <div id="content" tabindex="-1"><div class="placeholder" role="status">正在连接 AstrBot…</div></div>
+      </main>
+    </div>
+    <dialog id="detail" aria-label="调用详情"></dialog>
+    <dialog id="prompt" aria-labelledby="promptTitle"></dialog>
+    <div id="notices" role="status" aria-live="polite"></div>
+  </body>
+</html>

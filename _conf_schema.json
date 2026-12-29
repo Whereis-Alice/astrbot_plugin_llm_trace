@@ -1,0 +1,190 @@
+{
+  "enabled": {
+    "type": "bool",
+    "description": "总开关",
+    "hint": "控制是否捕获并记录 LLM 请求与响应，也支持在 Dashboard 或通过 /llmtrace on|off 动态切换",
+    "default": true
+  },
+  "capture_input": {
+    "type": "bool",
+    "description": "是否记录发送给模型的输入",
+    "default": true
+  },
+  "capture_output": {
+    "type": "bool",
+    "description": "是否记录模型原始输出（AstrBot 与其他插件处理之前）",
+    "default": true
+  },
+  "attribution_mode": {
+    "type": "string",
+    "description": "插件归属标注模式",
+    "hint": "trace 观察事件内各插件的修改，diff 仅比较首尾，off 关闭归属分析",
+    "options": [
+      "trace",
+      "diff",
+      "off"
+    ],
+    "default": "trace"
+  },
+  "storage_dir": {
+    "type": "string",
+    "description": "记录存储目录（留空则使用 StarTools 标准插件数据目录）",
+    "default": "",
+    "hint": "更改后请重载插件。建议使用默认目录。"
+  },
+  "retention_days": {
+    "type": "int",
+    "description": "记录保留天数（0 表示永久保留，超过保留期的记录会被后台自动清理）",
+    "default": 30
+  },
+  "auto_cleanup_enabled": {
+    "type": "bool",
+    "description": "启用定时自动清理",
+    "hint": "开启后将按下方设置的间隔天数与执行时间自动清理过期/超量记录（也可在 WebUI 的维护设置中随时开关与调整）",
+    "default": true
+  },
+  "auto_cleanup_interval_days": {
+    "type": "int",
+    "description": "自动清理间隔（天）",
+    "hint": "每隔多少天自动执行一次清理，1 表示每天执行，3 表示每 3 天执行一次",
+    "default": 1
+  },
+  "auto_cleanup_time": {
+    "type": "string",
+    "description": "自动清理执行时间（HH:MM）",
+    "hint": "24 小时制本地时间，例如 04:00 表示凌晨 4 点执行自动清理",
+    "default": "04:00"
+  },
+  "auto_cleanup_vacuum": {
+    "type": "bool",
+    "description": "自动清理后压缩数据库（VACUUM）",
+    "hint": "当单次自动清理删除了记录时，自动回收 SQLite 空闲空间",
+    "default": false
+  },
+  "max_records": {
+    "type": "int",
+    "description": "最大记录条数（0 表示不限制，超过后自动清理最旧的记录）",
+    "default": 10000
+  },
+  "max_record_size_kb": {
+    "type": "int",
+    "description": "仅标准模式的单条上限（KiB，0 不限）。完整或调试模式不按此截断",
+    "default": 200
+  },
+  "compress": {
+    "type": "bool",
+    "description": "压缩 SQLite 记录正文和共享片段",
+    "default": true
+  },
+  "store_raw_completion": {
+    "type": "bool",
+    "description": "同时存储 provider 返回的原始响应对象（体积较大，默认关闭）",
+    "default": false
+  },
+  "flush_timeout_sec": {
+    "type": "int",
+    "description": "等待输出关联的超时秒数，超时或事件异常结束时输入记录会独立落盘",
+    "default": 600
+  },
+  "enable_webapi": {
+    "type": "bool",
+    "description": "是否启用 Dashboard 查看与管理 API",
+    "default": true
+  },
+  "capture_profile": {
+    "type": "string",
+    "description": "采集模式",
+    "default": "full",
+    "hint": "full 完整保留文字和结构，standard 按上限裁剪并标注，lean 仅保留摘要。指定会话限时调试请在插件页面开启",
+    "options": [
+      "full",
+      "standard",
+      "lean"
+    ]
+  },
+  "capture_reasoning": {
+    "type": "bool",
+    "description": "记录服务商明确返回的推理摘要或思考字段",
+    "default": true,
+    "hint": "关闭时同时禁用附加原始对象，避免通过其他字段重复记录"
+  },
+  "mask_secrets": {
+    "type": "bool",
+    "description": "自动遮盖常见密钥和凭据",
+    "default": true,
+    "hint": "仅影响新采集，规则匹配无法识别所有隐私信息"
+  },
+  "exclude_private": {
+    "type": "bool",
+    "description": "跳过私聊",
+    "default": false
+  },
+  "exclude_groups": {
+    "type": "string",
+    "description": "不采集的群号",
+    "default": "",
+    "hint": "以逗号或换行分隔"
+  },
+  "exclude_sessions": {
+    "type": "string",
+    "description": "不采集的完整会话 UMO",
+    "default": "",
+    "hint": "以逗号或换行分隔"
+  },
+  "hidden_tools": {
+    "type": "string",
+    "description": "隐藏指定工具的调用参数",
+    "default": "",
+    "hint": "逗号或换行分隔的工具名称，* 表示全部。启用后不保存附加原始对象"
+  },
+  "error_retention_days": {
+    "type": "int",
+    "description": "异常记录保留天数",
+    "default": 0,
+    "hint": "0 沿用普通记录策略，收藏始终免于策略清理"
+  },
+  "max_disk_mb": {
+    "type": "int",
+    "description": "策略清理的数据库容量目标（MiB）",
+    "default": 0,
+    "hint": "0 不限。按有效页估算，收藏不清理。回收空闲页需执行 VACUUM"
+  },
+  "context_window": {
+    "type": "int",
+    "description": "默认上下文窗口（Token）",
+    "default": 0,
+    "hint": "0 表示使用框架可用数据，不清楚时显示未知"
+  },
+  "price_table": {
+    "type": "string",
+    "description": "每百万 Token 价格表",
+    "default": "{}",
+    "hint": "JSON 对象，每个模型提供 input、output，可选 cached 和 limit，* 为通用规则"
+  },
+  "currency": {
+    "type": "string",
+    "description": "估价币种",
+    "default": "CNY",
+    "hint": "只改变展示单位，不换汇",
+    "options": [
+      "CNY",
+      "USD",
+      "EUR",
+      "JPY",
+      "HKD",
+      "TWD"
+    ]
+  },
+  "debug_session": {
+    "type": "string",
+    "description": "限时调试的完整会话 UMO",
+    "default": "",
+    "hint": "建议从插件页面指定会话开启。留空不生效"
+  },
+  "debug_until": {
+    "type": "int",
+    "description": "限时调试到期时间（Unix 秒）",
+    "default": 0,
+    "hint": "建议从插件页面设置，过期自动恢复原采集模式"
+  }
+}

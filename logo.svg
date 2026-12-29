@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="55%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#818cf8"/>
+    </linearGradient>
+    <linearGradient id="emerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399"/>
+      <stop offset="100%" stop-color="#38bdf8"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded Squircle Background -->
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="url(#bg)"/>
+  <rect x="24" y="24" width="464" height="464" rx="112" fill="none" stroke="url(#accent)" stroke-opacity="0.35" stroke-width="6"/>
+
+  <!-- Subtle Grid / Telemetry Arc -->
+  <circle cx="256" cy="256" r="168" fill="none" stroke="#38bdf8" stroke-opacity="0.10" stroke-width="2" stroke-dasharray="8 10"/>
+  <circle cx="256" cy="256" r="118" fill="none" stroke="#818cf8" stroke-opacity="0.12" stroke-width="2"/>
+
+  <!-- Trace Lines (Input -> Attribution -> Output) -->
+  <g filter="url(#glow)" stroke-linecap="round" stroke-linejoin="round" fill="none">
+    <!-- Top input trace -->
+    <path d="M116 172 H214 L252 212 H360" stroke="url(#accent)" stroke-width="20"/>
+    <!-- Middle main trace -->
+    <path d="M116 256 H396" stroke="url(#emerald)" stroke-width="22"/>
+    <!-- Bottom output trace -->
+    <path d="M116 340 H236 L274 300 H360" stroke="#818cf8" stroke-width="20"/>
+  </g>
+
+  <!-- Telemetry Nodes -->
+  <g>
+    <circle cx="116" cy="172" r="16" fill="#38bdf8"/>
+    <circle cx="116" cy="256" r="18" fill="#34d399"/>
+    <circle cx="116" cy="340" r="16" fill="#818cf8"/>
+
+    <!-- Center attribution node -->
+    <circle cx="256" cy="256" r="28" fill="#0f172a" stroke="#38bdf8" stroke-width="8"/>
+    <circle cx="256" cy="256" r="10" fill="#f8fafc"/>
+
+    <!-- Output endpoints -->
+    <circle cx="360" cy="212" r="14" fill="#60a5fa"/>
+    <circle cx="396" cy="256" r="18" fill="#38bdf8"/>
+    <circle cx="360" cy="300" r="14" fill="#a5b4fc"/>
+  </g>
+
+  <!-- Sparkle / AI Accent -->
+  <path d="M388 120 L396 142 L418 150 L396 158 L388 180 L380 158 L358 150 L380 142 Z" fill="#38bdf8" opacity="0.92"/>
+</svg>

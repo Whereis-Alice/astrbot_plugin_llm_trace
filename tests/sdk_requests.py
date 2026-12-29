@@ -1,0 +1,151 @@
+"""使用 AstrBot 4.30.5 原生请求上下文和异步写入器做隔离验收，不连接模型或读取生产数据库。
+
+仅在安装了 AstrBot 的独立 Python 进程中运行。请设置临时目录，运行 python -B tests/sdk_requests.py。
+"""
+
+import asyncio
+import tempfile
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+async def check(folder):
+    from astrbot.core.db.po import ChatRequestStat
+    from astrbot.core.db.chat_usage_writer import ChatUsageWriter
+    from astrbot.core.provider.sources import chat_request as source
+    from astrbot.core.provider.entities import TokenUsage
+    from astrbot.core.utils.plugin_scope import plugin_scope
+    from astrbot.core.utils.astrbot_path import get_astrbot_root
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from astrbot_plugin_llm_trace.ledger import RequestLedger
+
+    assert Path(get_astrbot_root()) == folder
+    path = folder / "attempts.db"
+    engine = create_async_engine("sqlite+aiosqlite:///" + path.as_posix())
+    async with engine.begin() as conn:
+        await conn.run_sync(ChatRequestStat.__table__.create)
+    sessions = async_sessionmaker(engine)
+    writer = ChatUsageWriter(SimpleNamespace(get_db=sessions))
+    ledger = RequestLedger({}, path=path, writer=writer)
+    provider = SimpleNamespace(provider_config={"id": "fake"})
+    tries = 0
+
+    class Retryable(Exception):
+        status_code = 503
+
+    async def factory():
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise Retryable("expected test failure")
+        return object()
+
+    async def stream():
+        for i in range(75):
+            yield i
+
+    def call(model, factory=factory, streaming=False):
+        return source.chat_request(
+            provider,
+            "mock",
+            model,
+            factory,
+            conversation_id="synthetic",
+            max_attempts=2,
+            streaming=streaming,
+        )
+
+    async def small(i):
+        with plugin_scope("demo/plugin%d" % (i % 3)):
+            async with call("bursts") as (_, a):
+                await asyncio.sleep(0)
+                a.usage = TokenUsage(3, 1, 2)
+
+    try:
+        with patch.object(source, "db_helper", SimpleNamespace(chat_usage_writer=writer)):
+            with plugin_scope("demo/retry"):
+                async with call("retry") as (_, a):
+                    a.usage = TokenUsage(10, 3, 4)
+                assert tries == 2
+            with plugin_scope("demo/stream"):
+                async with call("stream", stream, True) as (parts, a):
+                    values = []
+                    async for tok in parts:
+                        a.mark_first_token()
+                        values.append(tok)
+                    assert values == list(range(75))
+                    a.usage = TokenUsage(7, 2, 5)
+                try:
+                    async with call("stream", stream, True) as (parts, a):
+                        async for _tok in parts:
+                            a.mark_first_token()
+                            raise asyncio.CancelledError()
+                except asyncio.CancelledError:
+                    pass
+            async with call("no_usage"):
+                pass
+            first = await ledger.fetch({"window": "all", "page_size": 100})
+            assert first["checked"] and first["flushed"]
+            assert first["total"] == 5 and first["totals"]["plugin_calls"] == 4
+            assert first["statuses"] == {"completed": 3, "error": 1, "aborted": 1}
+            assert first["totals"]["known"] == 2
+            assert first["totals"]["tokens"] == 31
+            assert (
+                len(
+                    [
+                        r
+                        for r in first["items"]
+                        if r["model"] == "stream" and r["status"] == "completed"
+                    ]
+                )
+                == 1
+            )
+            assert [c["calls"] for c in first["callers"] if c["name"] == "demo/retry"] == [2]
+            print(
+                "REAL_HOST_ATTEMPTS",
+                first["total"],
+                first["statuses"],
+                "plugin calls",
+                first["totals"]["plugin_calls"],
+                "tokens",
+                first["totals"]["tokens"],
+            )
+            await asyncio.gather(*(small(i) for i in range(600)))
+            after = await ledger.fetch({"window": "all", "page_size": 200})
+            assert after["checked"] and after["flushed"]
+            assert after["total"] == 605 and after["totals"]["plugin_calls"] == 604
+            assert after["statuses"] == {"completed": 603, "error": 1, "aborted": 1}
+            assert after["totals"]["tokens"] == 3631
+            assert sorted(c["calls"] for c in after["callers"]) == [1, 2, 2, 200, 200, 200]
+            pin = await ledger.fetch(
+                {
+                    "window": "all",
+                    "through_id": first["through_id"],
+                    "anchor": first["anchor"],
+                    "page_size": 100,
+                }
+            )
+            assert first == pin
+            print(
+                "REAL_HOST_CONCURRENCY",
+                after["total"],
+                "verified plugin calls",
+                after["totals"]["plugin_calls"],
+                "historic snapshot",
+                pin["total"],
+                "stable",
+            )
+    finally:
+        await writer.close()
+        await engine.dispose()
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    with tempfile.TemporaryDirectory() as temp:
+        folder = Path(temp).resolve()
+        os.environ["ASTRBOT_ROOT"] = str(folder)
+        asyncio.run(check(folder))
