@@ -738,6 +738,7 @@
     const render = { overview, plugins, models, tools, issues }[S.view];
     fill(
       $("content"),
+      S.view === "issues" && T.alerts.nav(),
       head,
       d.pending_index > 0 &&
         info("正在补充旧记录的分析索引，剩余 " + fmt(d.pending_index) + " 条。记录详情始终可以打开。"),
@@ -1155,7 +1156,12 @@
         );
       }),
     );
-    fill($("content"), nav, f, debug, health);
+    const alerts = div(
+      "between wrap panel alert-shortcut",
+      div("stack tight", h("h2", {}, "模型报错通知"), span("muted small", "在异常中心试算提醒次数、设置管理员私信或临时静默。")),
+      btn("管理报错通知", () => T.alerts.open("live"), "bell-ring"),
+    );
+    fill($("content"), nav, f, debug, alerts, health);
     trackChanges();
   }
   Object.assign(T, { analysisPage, settingsPage, paintLive, grid, kpi });

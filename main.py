@@ -20,9 +20,10 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
 
-from . import insights, privacy, settings
-from .recorder import LLMRecorder
+from . import alerts, insights, privacy, settings
 from .ledger import RequestLedger
+from .notifications import Monitor
+from .recorder import LLMRecorder
 
 try:
     from astrbot.api import AstrBotConfig, logger
@@ -56,6 +57,7 @@ class LlmTracePlugin(Star):
         self._web = None
         self.recorder = LLMRecorder(self, self.config)
         self.ledger = RequestLedger(self.config)
+        self.monitor = Monitor(self)
         self._remove_web_apis(include_previous=True)
         if self.config.get("enable_webapi", True):
             try:
@@ -68,10 +70,14 @@ class LlmTracePlugin(Star):
 
     async def initialize(self) -> None:
         self.recorder.start()
+        await self.monitor.start()
 
     async def terminate(self) -> None:
         self._remove_web_apis()
-        await self.recorder.stop()
+        try:
+            await self.monitor.stop()
+        finally:
+            await self.recorder.stop()
 
     # ------------------------------------------------------------ 捕获钩子
 
@@ -266,6 +272,8 @@ class LlmTracePlugin(Star):
         self._web = web
         for path, handler, methods, description in (
             ("requests", self.api_requests, ["GET"], "AstrBot 原生模型请求与发起插件统计"),
+            ("alerts", self.api_alerts, ["GET", "POST"], "模型报错事件、通知配置与静默"),
+            ("alerts/preview", self.api_alert_preview, ["GET"], "按历史逐次请求试算提醒频率"),
             ("analysis", self.api_analysis, ["GET"], "用量、异常与归属分析"),
             ("live", self.api_live, ["GET"], "进行中的请求与写入队列"),
             ("settings", self.api_settings, ["GET", "POST"], "采集、存储、调试与隐私设置"),
@@ -435,6 +443,55 @@ class LlmTracePlugin(Star):
         except (TypeError, ValueError, OverflowError):
             return self._web.error_response("逐次请求统计参数或数据格式无效", status_code=400)
         return self._web.json_response(data)
+
+    async def api_alerts(self):
+        result = None
+        try:
+            if str(self._web.request.method).upper() == "POST":
+                body = await self._web.request.json(default=None)
+                if not isinstance(body, dict):
+                    raise ValueError("需要通知操作参数。")
+                body = dict(body)
+                revision = body.pop("revision", None)
+                if not isinstance(revision, str) or not revision:
+                    raise ValueError("请刷新页面后重新确认通知设置。")
+                action = body.get("action")
+                if action == "configure":
+                    await self.monitor.configure(
+                        {k: v for k, v in body.items() if k != "action"}, revision=revision
+                    )
+                elif action == "mute" and set(body) == {"action", "minutes"}:
+                    await self.monitor.mute(body["minutes"], revision=revision)
+                elif body == {"action": "test", "confirm": True} and body["confirm"] is True:
+                    result = await self.monitor.test(revision=revision)
+                else:
+                    raise ValueError("未知操作或缺少明确的发送确认。")
+            data = await self.monitor.summary()
+            if str(self._web.request.method).upper() == "GET" and self._q("overview") == "1":
+                try:
+                    data["recent"] = await asyncio.to_thread(
+                        alerts.overview, self.monitor.source, data["now"]
+                    )
+                except alerts.Unavailable as exc:
+                    data["recent"] = {"available": False, "reason": str(exc)}
+            if result:
+                data["test_result"] = result
+            return self._web.json_response(data)
+        except ValueError as exc:
+            return self._web.error_response(str(exc), status_code=400)
+        except alerts.Unavailable as exc:
+            return self._web.error_response(str(exc), status_code=503)
+        except OSError:
+            return self._web.error_response("无法读写通知状态，请检查插件数据目录。", status_code=503)
+
+    async def api_alert_preview(self):
+        try:
+            data = await self.monitor.preview(str(self._q("window", "7d")))
+        except ValueError as exc:
+            return self._web.error_response(str(exc), status_code=400)
+        except alerts.Unavailable as exc:
+            return self._web.json_response({"available": False, "reason": str(exc)})
+        return self._web.json_response({"available": True, **data})
 
     async def api_analysis(self):
         self.recorder.ensure_started()

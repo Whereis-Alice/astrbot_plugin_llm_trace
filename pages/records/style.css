@@ -1,4 +1,4 @@
-/* LLM Trace 2.1 · 所有颜色和尺寸使用本地样式，无外部字体或资源。 */
+/* LLM Trace · 所有颜色和尺寸使用本地样式，无外部字体或资源。 */
 :root {
   color-scheme: light;
   --bg: #f5f6fa;
@@ -2084,6 +2084,29 @@ dialog::backdrop {
   max-height: 92dvh;
   border-radius: 14px;
 }
+#prompt[open] {
+  display: flex;
+  flex-direction: column;
+}
+#prompt .modal-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: min(70px, 18dvh);
+}
+#prompt .modal-actions,
+#prompt .panel-head {
+  flex: none;
+}
+#prompt .notice {
+  position: static;
+  margin: 0 16px 12px;
+  max-width: none;
+  max-height: 22dvh;
+  overflow: auto;
+  flex: none;
+  background: var(--layer);
+  box-shadow: none;
+}
 #prompt .panel-head,
 .modal-body,
 .modal-actions {
@@ -2470,7 +2493,7 @@ mark.hit {
   max-width: 100%;
 }
 .notice {
-  pointer-events: auto;
+  pointer-events: none;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -2484,6 +2507,13 @@ mark.hit {
 }
 .notice.bad {
   color: var(--bad);
+}
+.notice > span {
+  flex: 1;
+}
+.notice button,
+#prompt .notice {
+  pointer-events: auto;
 }
 
 /* 阅读、明细与配置 */

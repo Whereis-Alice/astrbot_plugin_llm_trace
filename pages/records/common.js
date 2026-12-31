@@ -186,7 +186,18 @@ const Trace = (() => {
       ib("关闭提示", () => n.remove(), "x", "ghost"),
     );
     const host = $("prompt").open ? $("prompt") : $("detail").open ? $("detail") : $("notices");
-    host.append(n);
+    if (host === $("prompt")) {
+      // 弹窗内的校验信息独占一行，长表单和窄屏也不能遮住操作按钮。
+      n.setAttribute("role", kind === "bad" ? "alert" : "status");
+      host.querySelector(".notice")?.remove();
+      host.insertBefore(n, host.querySelector(".modal-actions"));
+      if (kind === "bad") return;
+    } else {
+      // 连续操作只保留最新的成功提示。避免手机上被整列浮层遮住详情。
+      host.querySelector(":scope > .notice:not(.bad)")?.remove();
+      if (kind === "bad" || host === $("detail")) host.querySelector(":scope > .notice.bad")?.remove();
+      host.append(n);
+    }
     setTimeout(() => n.remove(), kind === "bad" ? 7000 : 3100);
   }
   const fail = (e) => notify(e?.message || String(e), "bad");
@@ -205,13 +216,17 @@ const Trace = (() => {
       await navigator.clipboard.writeText(String(text));
     } catch {
       const tmp = h("textarea", { class: "clipboard", value: String(text), readonly: true });
+      const active = document.activeElement;
       ($("prompt").open ? $("prompt") : $("detail").open ? $("detail") : document.body).append(tmp);
-      tmp.select();
       let ok = false;
       try {
+        tmp.select();
         ok = document.execCommand("copy");
+      } catch {
+        ok = false;
       } finally {
         tmp.remove();
+        active?.focus({ preventScroll: true });
       }
       if (!ok) {
         notify("浏览器未授予复制权限，请手动选择文字复制", "bad");
@@ -233,6 +248,9 @@ const Trace = (() => {
   }
   function modal(title, body, actions = []) {
     const dlg = $("prompt");
+    dlg.onclose = () => {
+      if (!dlg.open) dlg.replaceChildren();
+    };
     fill(
       dlg,
       div(
@@ -254,7 +272,7 @@ const Trace = (() => {
         apply.disabled = true;
         try {
           await fn();
-          dlg.close();
+          if (apply.isConnected) dlg.close();
         } catch (e) {
           fail(e);
         } finally {

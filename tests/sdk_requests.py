@@ -4,23 +4,24 @@
 """
 
 import asyncio
-import tempfile
 import os
 import sys
+import tempfile
+import time
 from pathlib import Path
-from types import SimpleNamespace
+from types import MethodType, SimpleNamespace
 from unittest.mock import patch
 
 
 async def check(folder):
-    from astrbot.core.db.po import ChatRequestStat
     from astrbot.core.db.chat_usage_writer import ChatUsageWriter
-    from astrbot.core.provider.sources import chat_request as source
+    from astrbot.core.db.po import ChatRequestStat
     from astrbot.core.provider.entities import TokenUsage
-    from astrbot.core.utils.plugin_scope import plugin_scope
+    from astrbot.core.provider.sources import chat_request as source
     from astrbot.core.utils.astrbot_path import get_astrbot_root
-    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+    from astrbot.core.utils.plugin_scope import plugin_scope
     from astrbot_plugin_llm_trace.ledger import RequestLedger
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
     assert Path(get_astrbot_root()) == folder
     path = folder / "attempts.db"
@@ -59,7 +60,7 @@ async def check(folder):
         )
 
     async def small(i):
-        with plugin_scope("demo/plugin%d" % (i % 3)):
+        with plugin_scope(f"demo/plugin{i % 3}"):
             async with call("bursts") as (_, a):
                 await asyncio.sleep(0)
                 a.usage = TokenUsage(3, 1, 2)
@@ -138,9 +139,75 @@ async def check(folder):
                 pin["total"],
                 "stable",
             )
+            await check_alerts(folder, ledger, call, plugin_scope)
     finally:
         await writer.close()
         await engine.dispose()
+
+
+async def check_alerts(folder, ledger, call, plugin_scope):
+    """复用宿主的请求写入、会话解析、消息链和平台选择，末端只连接本地列表。"""
+    from astrbot.core.star.context import Context
+    from astrbot_plugin_llm_trace.notifications import Monitor
+
+    sent = []
+
+    async def collect(session, chain):
+        sent.append((str(session), chain.get_plain_text()))
+
+    adapter = SimpleNamespace(
+        meta=lambda: SimpleNamespace(id="demo", name="aiocqhttp"), send_by_session=collect
+    )
+    context = SimpleNamespace(
+        platform_manager=SimpleNamespace(platform_insts=[adapter]),
+        get_config=lambda umo=None: {"admins_id": ["12345678"]},
+    )
+    context.send_message = MethodType(Context.send_message, context)
+    plugin = SimpleNamespace(
+        context=context,
+        config={
+            "alerts_enabled": True,
+            "alerts_admin": "12345678",
+            "alerts_bot": "demo",
+            "alerts_recovery": True,
+        },
+        ledger=ledger,
+        recorder=SimpleNamespace(storage=SimpleNamespace(base_dir=folder)),
+    )
+    monitor = Monitor(plugin)
+    await monitor.poll()
+    with plugin_scope("demo/summary"):
+        for _ in range(6):
+            try:
+                async with call("sample-model"):
+                    raise ValueError("private_example")
+            except ValueError as exc:
+                assert str(exc) == "private_example"
+        await ledger.writer.flush()
+        await monitor.poll()
+        assert len(sent) == 1 and sent[0][0] == "demo:FriendMessage:12345678"
+        assert "6 次报错" in sent[0][1] and "demo/summary" in sent[0][1]
+        assert "private_example" not in sent[0][1]
+        await monitor.stop()
+        monitor = Monitor(plugin)
+        for _ in range(3):
+            async with call("sample-model"):
+                pass
+        await ledger.writer.flush()
+        await monitor.poll()
+        assert len(sent) == 1
+        await monitor.poll(time.time() + 301)
+        assert len(sent) == 2 and "已恢复" in sent[1][1]
+    simulated = await monitor.preview("24h")
+    assert simulated["total"] == 614 and simulated["errors"] == 7 and simulated["aborted"] == 1
+    assert simulated["presets"]["balanced"]["reports"] == 1
+    assert len(sent) == 2
+    await monitor.stop()
+    print(
+        "REAL_HOST_ALERTS",
+        simulated["total"],
+        "requests, one error and one recovery to fake adapter",
+    )
 
 
 if __name__ == "__main__":

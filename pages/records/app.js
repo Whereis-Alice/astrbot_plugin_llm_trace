@@ -77,7 +77,7 @@
     fill(
       $("brand"),
       pulseLogo,
-      div("branding", h("b", {}, "LLM Trace"), span("brand-version", "AstrBot  /  v2.1")),
+      div("branding", h("b", {}, "LLM Trace"), span("brand-version", "AstrBot  /  v2.2")),
     );
     const navEntries = Object.entries(views);
     const link = ([key, [label, ic]]) =>
@@ -175,7 +175,7 @@
       plugins: "区分请求发起方与内容修改来源",
       models: S.conversationView ? "对话追踪记录 · 按对话统计" : "原生请求 · 每次上游尝试计一次",
       tools: "查看工具清单、实际调用与耗时",
-      issues: "定位超时、错误和内容异常",
+      issues: "对话异常、模型报错与管理员通知",
       settings: "采集范围、隐私与保留策略",
     }[S.view];
     const pause = safe(async (e) => {
@@ -257,7 +257,7 @@
     if (S.live?.writer?.failures) alerts.push("发现写入失败，请检查存储与配置");
     if (S.live?.index_error) alerts.push("历史分析索引构建异常");
     if (!known) alerts.push("未读取到采集配置，请在存储与配置中重试");
-    if (c.enabled === false) alerts.push("已暂停新记录采集");
+    if (c.enabled === false) alerts.push("已暂停新记录采集，模型请求统计和已启用的通知独立运行");
     if (c.capture_profile && c.capture_profile !== "full")
       alerts.push("当前为" + profiles[c.capture_profile] + "模式，部分详情可能被裁剪");
     if (c.capture_input === false || c.capture_output === false) alerts.push("部分采集项已关闭");
@@ -399,13 +399,21 @@
     }
     const ticket = ++revision;
     const isNative = S.view === "models" && !S.conversationView;
+    const isAlert = S.view === "issues" && !!S.issueTab && S.issueTab !== "trace";
     const query = isNative
       ? T.requests.requestParams(keep || (quiet && S.native?.page > 1))
-      : { window: S.window, model: S.model };
+      : isAlert ? { tab: S.issueTab, window: S.alertWindow || "7d" } : { window: S.window, model: S.model };
     const signature = JSON.stringify([S.view, isNative, clean(query)]);
     reportBusy(true);
     try {
-      if (S.view === "settings") {
+      if (isAlert) {
+        const [current, preview] = await Promise.all([
+          get("alerts", query.tab === "live" ? { overview: "1" } : {}),
+          query.tab === "preview" ? get("alerts/preview", { window: query.window }) : null,
+        ]);
+        if (ticket !== revision) return;
+        T.alerts.render(current, preview);
+      } else if (S.view === "settings") {
         const config = await get("settings");
         if (ticket !== revision) return;
         S.cfg = config;
@@ -1042,6 +1050,7 @@
       $("detail").open ||
       $("prompt").open ||
       S.view === "settings" ||
+      (S.view === "issues" && S.issueTab === "preview") ||
       document.activeElement?.matches("input,textarea,select") ||
       (S.view === "records" && S.selected.size)
     )

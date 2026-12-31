@@ -11,7 +11,8 @@ from . import privacy
 
 with Path(__file__).with_name("_conf_schema.json").open(encoding="utf-8-sig") as source:
     SCHEMA = json.load(source)
-PUBLIC = set(SCHEMA) - {"storage_dir", "enable_webapi"}
+# 通知需要私聊目标和管理员校验。普通采集接口不能绕过专用接口修改，或读出个人账号。
+PUBLIC = {k for k in SCHEMA if not k.startswith("alerts_")} - {"storage_dir", "enable_webapi"}
 BOUNDS = {
     "retention_days": (0, 3650),
     "error_retention_days": (0, 3650),

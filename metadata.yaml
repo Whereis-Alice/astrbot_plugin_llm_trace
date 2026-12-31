@@ -1,7 +1,7 @@
 name: astrbot_plugin_llm_trace # 插件唯一识别名
 display_name: LLM输入输出记录 # 展示名
-desc: 查看 LLM 请求、Agent 运行、工具调用与回复全过程，按插件溯源修改，分析延迟、用量和异常。
-version: v2.1.0
+desc: 记录模型输入输出和工具调用，追踪插件改动，统计逐次请求。支持模型报错提醒和历史试算。
+version: v2.2.0
 author: Whereis-Alice
 repo: https://github.com/Whereis-Alice/astrbot_plugin_llm_trace
 astrbot_version: ">=4.16,<5"
