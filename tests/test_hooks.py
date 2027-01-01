@@ -57,6 +57,8 @@ sdk = {
     "astrbot.api.star": SimpleNamespace(Context=object, Star=Star),
     "astrbot.core.provider.entities": provider,
     "astrbot.core.star.star": SimpleNamespace(star_map={}),
+    # 本机可能安装了完整 AstrBot。模拟导入时不要触发真实宿主的目录和配置初始化。
+    "astrbot.core.utils.astrbot_path": None,
 }
 with patch.dict(sys.modules, sdk):
     from astrbot_plugin_llm_trace import attribution, main

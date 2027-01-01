@@ -2,6 +2,7 @@
 
 import copy
 import json
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -112,6 +113,24 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("alerts_admin", shown)
         self.assertNotIn("storage_dir", shown)
         self.assertEqual(shown["price_table"], old["price_table"])
+
+    def test_only_installed_plugin_reads_its_own_config(self):
+        plugin_root = self.path.parent / "plugins"
+        installed = plugin_root / "astrbot_plugin_llm_trace" / "config_layout.py"
+        path = self.path.parent / "astrbot_plugin_llm_trace_config.json"
+        path.write_bytes(b'{"capture_input":false}')
+        helpers = SimpleNamespace(
+            get_astrbot_plugin_path=lambda: plugin_root,
+            get_astrbot_config_path=lambda: self.path.parent,
+        )
+        with patch.dict(sys.modules, {"astrbot.core.utils.astrbot_path": helpers}):
+            self.assertIsNone(layout.prepare_installed_config())
+            self.assertEqual(path.read_bytes(), b'{"capture_input":false}')
+            with patch.object(layout, "__file__", str(installed)):
+                backup = layout.prepare_installed_config()
+                self.assertEqual(backup.read_bytes(), b'{"capture_input":false}')
+                self.assertFalse(json.loads(path.read_bytes())["capture"]["capture_input"])
+                self.assertIsNone(layout.prepare_installed_config())
 
     def test_partial_groups_keep_falsy_values_and_preserve_rules(self):
         values = {
