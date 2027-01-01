@@ -1254,7 +1254,7 @@
       div(
         "stack tight",
         h("h2", {}, "模型报错通知"),
-        span("muted small", "在异常中心试算提醒次数、设置管理员私信或临时静默。"),
+        span("muted small", "在异常中心试算提醒次数、设置 QQ 群通知或管理员私聊，也可以临时静默。"),
       ),
       btn("管理报错通知", () => T.alerts.open("live"), "bell-ring"),
     );

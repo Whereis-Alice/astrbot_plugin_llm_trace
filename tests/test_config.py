@@ -59,7 +59,11 @@ class ConfigTests(unittest.TestCase):
         self.path = Path(temp.name) / "trace_config.json"
 
     def test_schema_and_original_defaults(self):
-        self.assertEqual(set(layout.SCHEMA), set(OLD) | {"per_call_prices"})
+        self.assertEqual(
+            set(layout.SCHEMA),
+            set(OLD)
+            | {"per_call_prices", "alerts_channel", "alerts_group", "alerts_group_bot"},
+        )
         self.assertEqual(len(layout.GROUPS), 7)
         for section in layout.GROUPS.values():
             self.assertEqual(section["type"], "object")
@@ -77,6 +81,46 @@ class ConfigTests(unittest.TestCase):
         self.assertFalse(layout.GROUPS["capture"]["collapsed"])
         self.assertTrue(layout.GROUPS["alerts"]["collapsed"])
         self.assertEqual(layout.SCHEMA["per_call_prices"]["default"], [])
+        self.assertEqual(layout.SCHEMA["alerts_channel"]["default"], "private")
+        for channel, target, bot in (
+            ("private", "alerts_admin", "alerts_bot"),
+            ("group", "alerts_group", "alerts_group_bot"),
+        ):
+            self.assertTrue(layout.SCHEMA[target]["secret"])
+            for k in (target, bot):
+                self.assertEqual(
+                    layout.SCHEMA[k]["condition"],
+                    {"alerts_enabled": True, "alerts_channel": channel},
+                )
+                self.assertEqual(layout.SCHEMA[k]["default"], "")
+                self.assertNotIn(k, settings.PUBLIC)
+
+    def test_grouped_private_target_and_pricing_survive_new_fields(self):
+        old = layout._grouped(
+            {
+                **OLD,
+                "alerts_enabled": True,
+                "alerts_admin": "00123456",
+                "alerts_bot": "primary",
+                "per_call_prices": [{"model": "example", "price": 0.02}],
+            }
+        )
+        for key in ("alerts_channel", "alerts_group", "alerts_group_bot"):
+            old["alerts"].pop(key)
+        upgraded = layout._grouped(old)
+        for section, items in old.items():
+            for name, value in items.items():
+                self.assertIs(type(upgraded[section][name]), type(value))
+                self.assertEqual(upgraded[section][name], value)
+        self.assertEqual(upgraded["alerts"]["alerts_channel"], "private")
+        self.assertEqual(upgraded["alerts"]["alerts_group"], "")
+        self.assertEqual(upgraded["alerts"]["alerts_group_bot"], "")
+        self.assertFalse(
+            any(
+                k.startswith("alerts_")
+                for k in settings.values(layout.runtime_config(upgraded))
+            )
+        )
 
     def test_backup_exact_and_reload_idempotent(self):
         self.assertIsNone(layout.migrate_config_file(self.path))
@@ -103,7 +147,16 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(backup.read_bytes(), raw)
         migrated = self.path.read_bytes()
         view = layout.runtime_config(json.loads(migrated))
-        self.assertEqual(dict(view), {**old, "per_call_prices": []})
+        self.assertEqual(
+            dict(view),
+            {
+                **old,
+                "per_call_prices": [],
+                "alerts_channel": "private",
+                "alerts_group": "",
+                "alerts_group_bot": "",
+            },
+        )
         for k in OLD:
             self.assertIs(type(view[k]), type(old[k]))
         self.assertIsNone(layout.migrate_config_file(self.path))
@@ -183,7 +236,10 @@ class ConfigTests(unittest.TestCase):
         with patch.object(layout, "_write_next_to", racing), self.assertRaises(RuntimeError):
             layout.migrate_config_file(self.path)
         self.assertEqual(self.path.read_bytes(), new)
-        with patch.object(layout.os, "replace", side_effect=OSError), self.assertRaises(OSError):
+        with (
+            patch.object(layout.os, "replace", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
             layout.migrate_config_file(self.path)
         self.assertEqual(self.path.read_bytes(), new)
         with patch.object(layout.os, "fsync", side_effect=OSError), self.assertRaises(OSError):
@@ -241,7 +297,9 @@ class PriceTests(unittest.TestCase):
         )
         self.assertEqual(rules[1]["provider"], "other")
         self.assertEqual(pricing.validate_rules(rules), rules)
-        self.assertEqual(settings.validate({"per_call_prices": []}, bool)["per_call_prices"], [])
+        self.assertEqual(
+            settings.validate({"per_call_prices": []}, bool)["per_call_prices"], []
+        )
         defaults = layout.SCHEMA["per_call_prices"]["templates"]["per_call"]["items"]
         self.assertEqual(set(defaults), rules[0].keys() - {"__template_key"})
 

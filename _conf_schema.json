@@ -169,7 +169,7 @@
               "provider": {
                 "type": "string",
                 "description": "限定服务商（可选）",
-                "hint": "填写逐次明细中的服务商 ID，留空适用于所有同名模型。同一模型和服务商组合只填一次。",
+                "hint": "留空适用于所有同名模型。要限定一家，请从「模型分析 → 逐次明细」复制完整服务商 ID，保留斜杠及其后面的内容。也可在明细里点「设置按次价」自动填写。",
                 "default": ""
               },
               "charge": {
@@ -210,33 +210,67 @@
   "alerts": {
     "type": "object",
     "description": "模型报错通知",
-    "hint": "可在「异常中心 → 模型报错」先试算提醒次数，再选择机器人和接收人。通知不附带聊天正文。",
+    "hint": "把报错摘要发到私人 QQ 通知群，或私聊一位管理员。可在插件视图「异常中心 → 模型报错」试算次数和测试发送。",
     "collapsed": true,
     "items": {
       "alerts_enabled": {
         "type": "bool",
-        "description": "启用管理员私信",
-        "hint": "同一服务商和模型集中报错时提醒一位管理员。开启后从新请求开始检查，不补发旧报错。",
+        "description": "启用报错通知",
+        "hint": "同一服务商、同一模型集中报错时提醒。开启或更换目标后从新请求开始，不补发旧报错。",
         "default": false
       },
-      "alerts_bot": {
+      "alerts_channel": {
         "type": "string",
-        "description": "发送机器人 ID",
-        "hint": "选择支持主动私信的机器人，填写它在 AstrBot 中的实例 ID。也可以到插件视图直接选择。",
-        "default": "",
+        "description": "通知发到哪里",
+        "hint": "一次只发到一个地方。两种方式分别保存账号和群号，切换时不会相互覆盖。",
+        "default": "private",
+        "options": ["private", "group"],
+        "labels": ["管理员私聊", "QQ 群聊"],
         "condition": {
           "alerts_enabled": true
         }
       },
-      "alerts_admin": {
+      "alerts_group": {
         "type": "string",
-        "description": "接收人账号",
-        "hint": "填写一位 AstrBot 管理员的个人账号。使用 QQ 时填个人 QQ 号，请勿填群号或机器人号码。",
+        "description": "接收通知的 QQ 群号",
+        "hint": "只填一个纯数字群号，无需加入管理员列表。请先把 OneBot 机器人拉入群并允许发言。群成员都能看到模型和报错统计，建议使用私人通知群。",
         "default": "",
         "condition": {
-          "alerts_enabled": true
+          "alerts_enabled": true,
+          "alerts_channel": "group"
         },
         "secret": true
+      },
+      "alerts_admin": {
+        "type": "string",
+        "description": "管理员个人账号",
+        "hint": "填写一位 AstrBot 管理员在对应平台的个人账号。想填群号，请将上方「通知发到哪里」改为「QQ 群聊」。",
+        "default": "",
+        "condition": {
+          "alerts_enabled": true,
+          "alerts_channel": "private"
+        },
+        "secret": true
+      },
+      "alerts_group_bot": {
+        "type": "string",
+        "description": "指定群聊机器人（可选）",
+        "hint": "只有一个 OneBot 机器人时留空即可。多个时请在插件视图「通知设置」中选择，或填写 AstrBot 机器人实例 ID。",
+        "default": "",
+        "condition": {
+          "alerts_enabled": true,
+          "alerts_channel": "group"
+        }
+      },
+      "alerts_bot": {
+        "type": "string",
+        "description": "指定私聊机器人（可选）",
+        "hint": "只有一个可用机器人时留空即可。多个时请在插件视图「通知设置」中选择，或填写 AstrBot 机器人实例 ID。",
+        "default": "",
+        "condition": {
+          "alerts_enabled": true,
+          "alerts_channel": "private"
+        }
       },
       "alerts_preset": {
         "type": "string",
@@ -260,7 +294,7 @@
       "alerts_recovery": {
         "type": "bool",
         "description": "恢复时再提醒一次",
-        "hint": "连续成功至少 3 次且最近 5 分钟无新错误时，通知此前收到报错提醒的管理员。",
+        "hint": "连续成功至少 3 次且最近 5 分钟无新错误时，只向原来收到报错提醒的群或管理员发送恢复通知。",
         "default": false,
         "condition": {
           "alerts_enabled": true

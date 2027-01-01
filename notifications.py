@@ -1,4 +1,4 @@
-"""模型报错监测与管理员私信。与正文采集、发送给用户的回复、原生计数完全独立。"""
+"""模型报错监测、管理员私聊与 QQ 群通知。独立于正文采集、用户回复和原生计数。"""
 
 from __future__ import annotations
 
@@ -23,20 +23,19 @@ RESULTS = {
     "accepted": "已交给平台",
     "failed": "平台发送失败",
     "timeout": "发送超时，结果未知",
-    "inactive": "接收人或平台不可用",
+    "inactive": "通知目标或机器人不可用",
     "muted": "静默中，未发送",
     "old": "已过期，未补发",
     "changed": "设置已改变，未发送",
     "suppressed": "未发送过报错提醒，跳过恢复通知",
     "limited": "短时通知过多，已限频",
 }
-CONFIG = (
-    "alerts_enabled",
-    "alerts_preset",
-    "alerts_recovery",
-    "alerts_bot",
-    "alerts_admin",
-)
+ROUTES = {
+    "private": ("alerts_bot", "alerts_admin"),
+    "group": ("alerts_group_bot", "alerts_group"),
+}
+COMMON = {"alerts_enabled", "alerts_preset", "alerts_recovery", "alerts_channel"}
+GROUP_ID = r"[1-9][0-9]{3,19}"
 # 部分适配器会把 FriendMessage 的 session_id 直接当成群或频道地址。
 # 只开放能明确区分个人收件人的平台，并按平台校验个人标识。
 PERSONAL_IDS = {
@@ -54,8 +53,8 @@ def options(config) -> dict:
         "alerts_enabled": config.get("alerts_enabled", False) is True,
         "alerts_preset": config.get("alerts_preset", "balanced"),
         "alerts_recovery": config.get("alerts_recovery", False) is True,
-        "alerts_bot": str(config.get("alerts_bot") or "").strip(),
-        "alerts_admin": str(config.get("alerts_admin") or "").strip(),
+        "alerts_channel": config.get("alerts_channel", "private"),
+        **{k: str(config.get(k) or "").strip() for keys in ROUTES.values() for k in keys},
     }
 
 
@@ -81,11 +80,42 @@ def platforms(context) -> dict:
     return result
 
 
+def route(cfg):
+    channel = cfg.get("alerts_channel", "private")
+    if not isinstance(channel, str) or channel not in ROUTES:
+        raise ValueError("请选择管理员私聊或 QQ 群聊。")
+    return ROUTES[channel]
+
+
+def candidates(available, channel):
+    if channel == "group":
+        return {k: v for k, v in available.items() if v == "aiocqhttp"}
+    return available
+
+
 def target(context, cfg: dict) -> str:
-    bot, user = cfg["alerts_bot"], cfg["alerts_admin"]
-    platform = platforms(context).get(bot)
+    """只向已解析的机器人投递，发送前再次验证。两种地址互不回退。"""
+    bot_key, destination = route(cfg)
+    bot, user = cfg.get(bot_key, ""), cfg.get(destination, "")
+    group = destination == "alerts_group"
+    available = candidates(platforms(context), "group" if group else "private")
+    platform = available.get(bot)
+    if not available:
+        raise ValueError(
+            "没有可用的 OneBot 机器人，请检查 QQ 连接。"
+            if group
+            else "没有可用的私聊机器人，请检查平台连接。"
+        )
+    if not bot:
+        raise ValueError("请在「通知设置」中选择发送机器人。")
     if not platform:
-        raise ValueError("请选择已启用且支持主动私聊的机器人。")
+        raise ValueError("已选机器人不可用，请检查连接或重新选择机器人。")
+    if group:
+        if not re.fullmatch(GROUP_ID, user):
+            raise ValueError("请填写一个纯数字 QQ 群号。")
+        return f"{bot}:GroupMessage:{user}"
+    if not user:
+        raise ValueError("请填写管理员个人账号。要发送到群，请在通知设置中选「QQ 群聊」。")
     if not re.fullmatch(PERSONAL_IDS[platform], user):
         raise ValueError("请填写管理员的个人账号，不能填写群号、会话地址或多个接收人。")
     address = f"{bot}:FriendMessage:{user}"
@@ -103,13 +133,38 @@ def hint(user: str) -> str:
 
 
 def fingerprint(cfg):
-    # 私信接收人变化后，旧故障的恢复通知不能发给新接收人。
-    return hashlib.sha256((cfg["alerts_bot"] + "\0" + cfg["alerts_admin"]).encode()).hexdigest()
+    # 保持原私聊指纹，升级后接续已有事件。同号的 QQ 群与个人必须相互隔离。
+    bot, destination = route(cfg)
+    prefix = "group\0" if destination == "alerts_group" else ""
+    return hashlib.sha256((prefix + cfg[bot] + "\0" + cfg[destination]).encode()).hexdigest()
+
+
+def resolve(cfg, available, state):
+    """显式设置优先。原生配置留空时复用已绑定的机器人，避免掉线后自动改投。"""
+    bot, destination = route(cfg)
+    if cfg[bot]:
+        return cfg
+    channel = cfg["alerts_channel"]
+    bound = state.get("bindings", {}).get(channel)
+    if bound and cfg[destination]:
+        previous = {**cfg, bot: bound["bot"]}
+        if fingerprint(previous) == bound["recipient"]:
+            return previous
+    usable = candidates(available, channel)
+    return {**cfg, bot: next(iter(usable))} if len(usable) == 1 else cfg
+
+
+def bind(state, cfg):
+    bot, _ = route(cfg)
+    state.setdefault("bindings", {})[cfg["alerts_channel"]] = {
+        "bot": cfg[bot],
+        "recipient": fingerprint(cfg),
+    }
 
 
 def message(kind: str, event: dict) -> str:
     if kind == "test":
-        return "【LLM 输入输出记录 · 测试通知】\n模型报错通知的管理员私信通道可用。这是一条手动测试消息。"
+        return "【LLM 输入输出记录 · 测试通知】\n模型报错通知通道可用。这是一条手动测试消息。"
     recovery = kind == "recovery"
     stamp = (
         datetime.fromtimestamp(event["end" if recovery else "trigger"], timezone.utc)
@@ -139,6 +194,14 @@ def _load(path: Path) -> dict:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(state, dict) or not isinstance(state.get("history"), list):
+            raise TypeError
+        bindings = state.get("bindings", {})
+        if not isinstance(bindings, dict) or any(
+            not isinstance(item, dict)
+            or not isinstance(item.get("bot"), str)
+            or not isinstance(item.get("recipient"), str)
+            for item in bindings.values()
+        ):
             raise TypeError
         for field in ("events", "history", "lanes"):
             entries = state.get(field, [])
@@ -185,6 +248,7 @@ def _reset(state, cursor, recipient=None):
 
 
 def _log(state, cfg, now, kind, event, result):
+    bot, destination = route(cfg)
     row = {
         "kind": kind,
         "ts": now,
@@ -192,8 +256,9 @@ def _log(state, cfg, now, kind, event, result):
         "result": result,
         "provider": event.get("provider"),
         "model": event.get("model"),
-        "to": hint(cfg["alerts_admin"]),
-        "bot": alerts.label(cfg["alerts_bot"]),
+        "channel": cfg["alerts_channel"],
+        "to": hint(cfg[destination]),
+        "bot": alerts.label(cfg[bot]) if cfg[bot] else "",
     }
     history = state["history"]
     history.append(row)
@@ -202,7 +267,7 @@ def _log(state, cfg, now, kind, event, result):
 
 
 def _advance(path, state, cfg, now):
-    # AstrBot 自带配置页也能更换账号，热重载后不向新管理员发送旧事件。
+    # AstrBot 自带配置页也能更换目标，热重载后不向新目标发送旧事件。
     recipient = fingerprint(cfg)
     cursor, rows, reset = alerts.read_batch(
         path, state.get("cursor") if state.get("recipient") == recipient else None
@@ -228,7 +293,9 @@ def _advance(path, state, cfg, now):
             continue
         when = event["end" if kind == "recovery" else "trigger"]
         result = "pending"
-        if min(when, now) < state.get("muted_until", 0) or when <= state.get("silenced_through", 0):
+        if min(when, now) < state.get("muted_until", 0) or when <= state.get(
+            "silenced_through", 0
+        ):
             result = "muted"
         elif now - when > FRESH:
             result = "old"
@@ -258,17 +325,20 @@ class Monitor:
         self.problem = ""
         self.generation = 0
         self._revision = secrets.token_urlsafe(16)
-        self._last_options = self.cfg
+        self._last_options = self._snapshot()
+
+    def _snapshot(self):
+        return self.cfg, platforms(self.plugin.context)
 
     @property
     def revision(self):
-        # 仅用于拒绝旧页面操作。随机标记不能被用来推测管理员账号。
-        if self.cfg != self._last_options:
+        # 配置或可选机器人改变时，旧弹窗不能对另一个目标保存或发测试消息。
+        if self._snapshot() != self._last_options:
             self._invalidate()
         return self._revision
 
     def _invalidate(self):
-        self._last_options = self.cfg
+        self._last_options = self._snapshot()
         self._revision = secrets.token_urlsafe(16)
         self.generation += 1
 
@@ -286,7 +356,11 @@ class Monitor:
 
     def _schedule(self):
         self.wake.set()
-        if not self.closed and self.cfg["alerts_enabled"] and (not self.task or self.task.done()):
+        if (
+            not self.closed
+            and self.cfg["alerts_enabled"]
+            and (not self.task or self.task.done())
+        ):
             self.task = asyncio.create_task(self._run(), name="llm_trace.alerts")
 
     async def start(self):
@@ -319,7 +393,7 @@ class Monitor:
                     continue
             except alerts.Unavailable as exc:
                 self.problem = str(exc)
-            except Exception:  # noqa: BLE001 - 宿主适配器异常不能结束监测或泄露私信参数。
+            except Exception:  # noqa: BLE001 - 宿主适配器异常不能结束监测或泄露通知参数。
                 self.problem = "检查失败，请确认插件数据目录可读写。稍后会自动重试。"
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.wake.wait(), timeout=INTERVAL)
@@ -328,20 +402,31 @@ class Monitor:
         """只读增量查询。发送期间不占用储存锁，也不在事件/模型回调内等待网络。"""
         async with self.poll_lock:
             async with self.lock:
-                cfg = self.cfg
-                if self.closed or not cfg["alerts_enabled"]:
+                raw = self.cfg
+                if self.closed or not raw["alerts_enabled"]:
                     return False
                 clock = time.time() if now is None else now
                 state = await asyncio.to_thread(_load, self.path)
+                # 只打开了开关、尚未填目标时，保留原来的统计窗口和事件。
+                _, destination = route(raw)
+                cfg = (
+                    resolve(raw, platforms(self.plugin.context), state)
+                    if raw[destination]
+                    else raw
+                )
+                previous = state.get("bindings", {}).get(cfg["alerts_channel"])
+                with contextlib.suppress(ValueError):
+                    target(self.plugin.context, cfg)
+                    bind(state, cfg)
                 jobs, changed, more = await asyncio.to_thread(
                     _advance, self.source, state, cfg, clock
                 )
-                if changed:
+                if changed or previous != state.get("bindings", {}).get(cfg["alerts_channel"]):
                     await asyncio.to_thread(_save, self.path, state)
                 self.last_check = clock
                 generation = self.generation
             for row, event in jobs:
-                await self._deliver(row, event, cfg, generation)
+                await self._deliver(row, event, raw, cfg, generation)
             return more
 
     async def _send(self, cfg, text):
@@ -362,8 +447,8 @@ class Monitor:
         except Exception:  # noqa: BLE001 - 第三方适配器的错误原文可能含账号和凭据。
             return "failed"
 
-    async def _deliver(self, job, event, cfg, generation):
-        if self.closed or self.generation != generation or self.cfg != cfg:
+    async def _deliver(self, job, event, raw, cfg, generation):
+        if self.closed or self.generation != generation or self.cfg != raw:
             result = "changed"
         else:
             result = await self._send(cfg, message(job["kind"], event))
@@ -382,12 +467,13 @@ class Monitor:
         return result
 
     async def configure(self, body: dict, *, revision=None):
-        if not body or body.keys() - set(CONFIG):
-            raise ValueError("通知设置包含未知字段。")
         async with self.lock:
             self._check_revision(revision)
             old = self.cfg
             cfg = {**old, **body}
+            bot, destination = route(cfg)
+            if not body or body.keys() - COMMON - {bot, destination}:
+                raise ValueError("仅可修改当前通知方式的机器人和接收目标。")
             if any(type(cfg[k]) is not bool for k in ("alerts_enabled", "alerts_recovery")):
                 raise ValueError("开关值无效。")
             if (
@@ -395,35 +481,52 @@ class Monitor:
                 or cfg["alerts_preset"] not in alerts.PRESETS
             ):
                 raise ValueError("请选择有效的提醒灵敏度。")
-            for key in ("alerts_admin", "alerts_bot"):
+            for key in (bot, destination):
                 if not isinstance(cfg[key], str) or len(cfg[key]) > 128:
                     raise ValueError("通知目标格式无效。")
                 cfg[key] = cfg[key].strip()
-            if cfg["alerts_bot"] != old["alerts_bot"] and "alerts_admin" not in body:
-                raise ValueError("更换机器人后请重新填写接收账号。")
-            if cfg["alerts_enabled"] or (
-                cfg["alerts_admin"] and fingerprint(old) != fingerprint(cfg)
-            ):
-                target(self.plugin.context, cfg)
+            on = cfg["alerts_enabled"]
+            edited = cfg[bot] != old[bot] or cfg[destination] != old[destination]
+            original = None
+            if on or (edited and cfg[destination]):
+                original = await asyncio.to_thread(_load, self.path)
+                self._check_revision(revision)
+                available = platforms(self.plugin.context)
+                active = resolve(cfg, available, original)
+                before = resolve(
+                    {**old, "alerts_channel": cfg["alerts_channel"]}, available, original
+                )
+                if active[bot] != before[bot] and destination not in body:
+                    raise ValueError("更换机器人后请重新填写群号或管理员账号。")
+                target(self.plugin.context, active)
+                edited = fingerprint(active) != fingerprint(before)
             if cfg == old:
                 return
-            changed = old["alerts_enabled"] != cfg["alerts_enabled"] or fingerprint(
-                cfg
-            ) != fingerprint(old)
-            original = None
-            if changed and cfg["alerts_enabled"]:
+            changed = (
+                old["alerts_enabled"] != on
+                or old["alerts_channel"] != cfg["alerts_channel"]
+                or edited
+            )
+            checkpoint = False
+            if changed and on:
                 cursor, _, _ = await asyncio.to_thread(alerts.read_batch, self.source, None)
-                original = await asyncio.to_thread(_load, self.path)
                 state = {
                     **original,
                     "events": [dict(e) for e in original.get("events", [])],
+                    "bindings": dict(original.get("bindings", {})),
                 }
-                _reset(state, cursor, fingerprint(cfg))
+                bind(state, active)
+                _reset(state, cursor, fingerprint(active))
                 await asyncio.to_thread(_save, self.path, state)
-            if not self.plugin._apply_settings(cfg):
-                if original is not None:
+                checkpoint = True
+            try:
+                self._check_revision(revision)
+                if not self.plugin._apply_settings({k: cfg[k] for k in body}):
+                    raise ValueError("保存通知配置失败，请检查配置目录权限。")
+            except Exception:
+                if checkpoint:
                     await asyncio.to_thread(_save, self.path, original)
-                raise ValueError("保存通知配置失败，请检查配置目录权限。")
+                raise
             self._invalidate()
             self.problem = ""
             self.last_check = None if changed else self.last_check
@@ -435,7 +538,7 @@ class Monitor:
                     _reset(state, None)
                     await asyncio.to_thread(_save, self.path, state)
                 except (OSError, alerts.Unavailable):
-                    self.problem = "私信已关闭，通知状态重置失败，请检查插件数据目录。"
+                    self.problem = "通知已关闭，状态重置失败，请检查插件数据目录。"
 
     async def mute(self, minutes: int, *, revision=None):
         if type(minutes) is not int or minutes not in (0, 30, 60, 240, 1440):
@@ -456,11 +559,14 @@ class Monitor:
     async def test(self, *, revision=None):
         async with self.lock:
             self._check_revision(revision)
-            cfg = self.cfg
-            if not cfg["alerts_enabled"]:
-                raise ValueError("仅能向已启用且已保存的管理员发送测试通知。")
-            target(self.plugin.context, cfg)
+            raw = self.cfg
+            if not raw["alerts_enabled"]:
+                raise ValueError("请先保存并启用报错通知。")
             state = await asyncio.to_thread(_load, self.path)
+            self._check_revision(revision)
+            cfg = resolve(raw, platforms(self.plugin.context), state)
+            target(self.plugin.context, cfg)
+            bind(state, cfg)
             now = time.time()
             if state.get("muted_until", 0) > now:
                 raise ValueError("当前正在静默，请先解除静默。")
@@ -470,24 +576,32 @@ class Monitor:
             row = _log(state, cfg, now, "test", {}, "pending")
             await asyncio.to_thread(_save, self.path, state)
             generation = self.generation
-        return await self._deliver(row, {}, cfg, generation)
+        return await self._deliver(row, {}, raw, cfg, generation)
 
     async def summary(self):
         async with self.lock:
-            cfg = self.cfg
             warning = self.problem
             try:
                 state = await asyncio.to_thread(_load, self.path)
             except alerts.Unavailable as exc:
                 state = {}
                 warning = str(exc)
-            if cfg["alerts_enabled"]:
+            cfg, available = self._snapshot()
+            if cfg["alerts_enabled"] and not warning:
                 try:
-                    target(self.plugin.context, cfg)
+                    target(self.plugin.context, resolve(cfg, available, state))
                 except ValueError as exc:
                     warning = str(exc)
-            admin = cfg.pop("alerts_admin")
-            cfg.update(admin_hint=hint(admin), platforms=platforms(self.plugin.context))
+            cfg["selected_bots"] = {
+                channel: resolve({**cfg, "alerts_channel": channel}, available, state)[bot]
+                for channel, (bot, _) in ROUTES.items()
+            }
+            cfg.update(
+                admin_hint=hint(cfg.pop("alerts_admin")),
+                group_hint=hint(cfg.pop("alerts_group")),
+                platforms=available,
+                group_platforms=candidates(available, "group"),
+            )
             events = list(reversed(state.get("events", [])))
             for e in events:
                 e.pop("reported_to", None)

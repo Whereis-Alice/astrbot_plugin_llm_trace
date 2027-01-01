@@ -1,7 +1,7 @@
 name: astrbot_plugin_llm_trace # 插件唯一识别名
 display_name: LLM输入输出记录 # 展示名
-desc: 回看模型输入输出、工具调用和插件改动，逐次统计请求，支持单模型按次或按 Token 估价、报错提醒和历史试算。
-version: v2.3.0
+desc: 回看模型输入输出、工具调用和插件改动，逐次统计请求，支持单模型按次或按 Token 估价、QQ 群或管理员私聊报错提醒和历史试算。
+version: v2.4.0
 author: Whereis-Alice
 repo: https://github.com/Whereis-Alice/astrbot_plugin_llm_trace
 astrbot_version: ">=4.16,<5"

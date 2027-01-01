@@ -40,7 +40,7 @@ class Attempt(NamedTuple):
 
 
 def label(raw: str, default: str = HIDDEN) -> str:
-    """只允许单行短名称，避免把 URL、凭据、控制字符或消息平台指令带入私信。"""
+    """只允许单行短名称，避免把 URL、凭据、控制字符或消息平台指令带入通知。"""
     value = str(raw or "").strip()
     if not value:
         return default
@@ -258,7 +258,7 @@ class Detector:
 
 
 def overview(path: Path | None, now: float) -> dict:
-    """只在打开「模型报错」时读取。关闭私信也能定位未达到提醒条件的零星错误。"""
+    """只在打开「模型报错」时读取。关闭通知也能定位未达到提醒条件的零星错误。"""
     with reader(path) as db:
         through = latest(db)[0]
         rows = db.execute(

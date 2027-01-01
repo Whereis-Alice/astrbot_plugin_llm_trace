@@ -2838,6 +2838,19 @@ dialog::backdrop {
 .rate-preview.rate-error {
   color: var(--bad);
 }
+.rate-result {
+  min-width: 0;
+  line-height: 1.5;
+}
+.rate-suggestion {
+  display: flex;
+  max-width: 100%;
+  margin-top: 6px;
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
 .rate-row [aria-invalid="true"]:not(:focus) {
   border-color: var(--bad);
 }

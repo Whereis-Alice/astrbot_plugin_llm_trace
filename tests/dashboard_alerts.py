@@ -1,4 +1,4 @@
-"""模型报错页验收。沿用本项目的模拟宿主，所有私信只写入列表。"""
+"""模型报错页验收。沿用本项目的模拟宿主，所有通知只写入列表。"""
 
 import asyncio
 import os
@@ -47,8 +47,11 @@ async def check(browser, width, height, folder, shots):
     sends = []
 
     async def fake(cfg, text):
-        assert cfg["alerts_admin"] == "123456789"
-        sends.append(text)
+        from astrbot_plugin_llm_trace.notifications import target
+
+        address = target(bridge.plugin.context, cfg)
+        assert address in {"demo:FriendMessage:123456789", "demo:GroupMessage:987654321"}
+        sends.append((address, text))
         return "accepted"
 
     m._send = fake
@@ -77,6 +80,9 @@ async def check(browser, width, height, folder, shots):
             )
         assert not errors, errors
         assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth + 1"), key
+        assert not await page.evaluate("""() => [...document.querySelectorAll(
+            '#prompt[open], #prompt[open] .modal-body, #prompt[open] .alert-recipient'
+        )].some(x => x.scrollWidth > x.clientWidth + 1)"""), key
 
     async def has(text):
         await expect(page.locator("#content")).to_contain_text(text)
@@ -93,6 +99,16 @@ async def check(browser, width, height, folder, shots):
         await expect(page.locator(".alert-stat b").nth(1)).to_have_text("45")
         await expect(page.locator(".alert-recent-row")).to_have_count(5)
         await snap("live-off")
+        bridge.plugin.config["alerts_enabled"] = True
+        await page.locator("#refreshNow").click()
+        await has("待配置")
+        await click("设置 QQ 通知群")
+        await expect(page.locator('[name="alerts_group"]')).to_be_visible()
+        await expect(page.locator('[name="alerts_admin"]')).to_have_count(0)
+        await expect(page.locator('[name="alerts_enabled"]')).to_be_checked()
+        await click("取消")
+        assert not sends and m.cfg["alerts_channel"] == "private"
+        bridge.plugin.config["alerts_enabled"] = False
         await click("查看全部报错")
         await has("逐次明细")
         assert await page.evaluate("Trace.S.native.total") == 45
@@ -126,7 +142,8 @@ async def check(browser, width, height, folder, shots):
         await visit()
         await click("用这组规则设置通知")
         await page.locator('[name="alerts_enabled"]').check()
-        await page.locator('[name="alerts_bot"]').select_option("demo")
+        await expect(page.locator('[name="alerts_bot"]')).to_have_count(0)
+        await expect(page.locator(".alert-auto")).to_contain_text("demo")
         account = page.locator('[name="alerts_admin"]')
         await account.fill("123456700")
         await click("保存通知设置")
@@ -207,8 +224,84 @@ async def check(browser, width, height, folder, shots):
         assert len(sends) == 2
         await click("取消")
         await modal_closed()
+        await m.mute(0)
+        await page.locator("#refreshNow").click()
+        await has("测试私信")
+        await click("通知设置")
+        await click("QQ 群聊")
+        group = page.locator('[name="alerts_group"]')
+        await expect(account).to_have_count(0)
+        await expect(group).to_have_value("")
+        await expect(group).to_have_attribute("inputmode", "numeric")
+        await expect(page.locator(".alert-auto")).to_contain_text("demo")
+        await group.fill("1234_5678")
+        await click("保存通知设置")
+        await expect(page.locator("#prompt .notice")).to_contain_text("纯数字")
+        await group.fill("987654321")
+        await click("管理员私聊")
+        await expect(account).to_have_value("")
+        await expect(account).to_have_attribute("placeholder", "已保存 ***789，留空沿用")
+        await click("QQ 群聊")
+        await expect(group).to_have_value("987654321")
+        await snap("group")
+        await click("取消")
+        assert m.cfg["alerts_channel"] == "private" and not m.cfg["alerts_group"]
+        await click("通知设置")
+        await click("QQ 群聊")
+        await expect(group).to_have_value("")
+        await group.fill("987654321")
+        await click("保存通知设置")
+        await modal_closed()
+        await has("测试群通知")
+        await has("QQ 群聊 · ***321")
+        assert m.cfg["alerts_admin"] == "123456789" and m.cfg["alerts_group"] == "987654321"
+        assert len(sends) == 2 and "987654321" not in await page.locator("body").inner_text()
+        await click("测试群通知")
+        await expect(page.locator("#prompt")).to_contain_text("QQ 群 ***321")
+        await snap("group-confirm")
+        await click("取消")
+        assert len(sends) == 2
+        insert(path, after + 5, "error", 8, "group-model")
+        await m.poll(after + 7)
+        assert len(sends) == 3 and sends[-1][0] == "demo:GroupMessage:987654321"
+        await click("查看通知历史")
+        await has("QQ 群聊 · ***321")
+        await has("管理员私聊 · ***789")
+        await snap("group-history")
+        await click("模型报错")
+        await click("通知设置")
+        await expect(group).to_have_value("")
+        await expect(group).to_have_attribute("placeholder", "已保存 ***321，留空沿用")
+        await click("移除已存群号")
+        await click("保存通知设置")
+        await modal_closed()
+        await has("已关闭")
+        assert m.cfg["alerts_admin"] == "123456789" and not m.cfg["alerts_group"]
+        assert not m.cfg["alerts_enabled"]
+        bridge.plugin.context.platform_manager.platform_insts.extend([
+            NS(meta=lambda: NS(id="another", name="aiocqhttp")),
+            NS(meta=lambda: NS(id="only-dm", name="telegram")),
+        ])
+        await page.locator("#refreshNow").click()
+        await expect(page.locator("#content")).to_have_attribute("aria-busy", "false")
+        await click("通知设置")
+        picker = page.locator('[name="alerts_group_bot"]')
+        await expect(picker).to_have_value("")
+        await expect(picker.locator("option")).to_have_count(3)
+        await page.locator('[name="alerts_enabled"]').check()
+        await group.fill("987654321")
+        await click("保存通知设置")
+        await expect(page.locator("#prompt .notice")).to_contain_text("选择")
+        await picker.select_option("another")
+        await expect(group).to_have_value("")
+        await group.fill("987654321")
+        await click("保存通知设置")
+        await modal_closed()
+        await has("another · QQ 群聊 · ***321")
+        assert m.cfg["alerts_group_bot"] == "another" and m.cfg["alerts_bot"] == "demo"
+        assert len(sends) == 3
         assert not errors, errors
-        print(width, "OK · 试算 / 钻取 / 目标验证 / 手动测试 / 静默 / 实时通知 / 历史")
+        print(width, "OK · 试算 / 钻取 / 私聊与群聊 / 单机与多机 / 手动测试 / 静默 / 实时通知 / 历史")
     except Exception:
         await snap("error")
         print("notices", await page.locator(".notice").all_text_contents(), errors)

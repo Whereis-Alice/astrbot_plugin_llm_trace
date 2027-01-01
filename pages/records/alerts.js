@@ -102,91 +102,170 @@
       return next;
     });
   }
-  function configure(d, key, wantRecovery) {
-    const c = d.config,
-      initial = c.alerts_bot || "";
-    const enabled = toggle("启用管理员私信", c.alerts_enabled, update, "alerts_enabled");
-    const recovery = toggle("恢复时再提醒一次", wantRecovery, update, "alerts_recovery");
-    const choices = Object.create(null);
-    choices[""] = "选择机器人";
-    for (const [id, kind] of Object.entries(c.platforms)) choices[id] = id + "  ·  " + kind;
-    if (initial && !Object.hasOwn(choices, initial)) choices[initial] = initial + "（未连接）";
-    const bot = select("发送机器人", choices, initial, update, { name: "alerts_bot" });
-    const user = h("input", {
-      type: "text",
-      name: "alerts_admin",
-      autocomplete: "off",
-      maxlength: 128,
-      oninput: update,
-      "aria-label": "管理员账号",
-    });
-    const intensity = select("提醒灵敏度", levels, key, update, { name: "alerts_preset" });
-    const note = div("muted small"),
-      explain = div("stack tight");
-    const drop = btn(
-      "移除已保存的接收人",
-      () => {
-        bot.value = "";
-        user.value = "";
-        enabled.querySelector("input").checked = false;
-        cleared = true;
-        drop.hidden = true;
-        update();
-      },
-      "trash-2",
-      "ghost slim",
-    );
-    let cleared = false;
-    drop.hidden = !c.admin_hint;
-    function update(ev) {
-      if (ev) $("prompt").querySelector(".notice.bad")?.remove();
-      const keeping = !!c.admin_hint && bot.value === initial && !cleared;
-      user.placeholder = keeping
-        ? "已保存 " + c.admin_hint + "，留空沿用"
-        : {
-            aiocqhttp: "管理员的个人 QQ 号",
-            telegram: "个人用户 ID（正整数）",
-            dingtalk: "管理员的员工 ID",
-            lark: "管理员的 open_id（ou_ 开头）",
-            line: "管理员的用户 ID（U 开头）",
-            slack: "管理员的成员 ID（U 或 W 开头）",
-          }[c.platforms[bot.value]] || "管理员在该平台的个人账号";
-      fill(
-        note,
-        !Object.keys(c.platforms).length
-          ? "没有可用的私信机器人。请确认平台已连接且支持按个人账号发送。"
-          : "只接受 AstrBot 管理员列表中的个人账号。请核对账号所属平台，群聊地址不可用。",
-      );
-      fill(
-        explain,
-        rule(d, intensity.value),
-        span(
-          "small muted",
-          "持续报错合并为一次，30 分钟内不重复提醒。连续成功至少 3 次，且最近 5 分钟无新错误，才确认恢复。",
-        ),
-      );
+  const channels = { private: "管理员私聊", group: "QQ 群聊" };
+  const destination = (c) => (c.alerts_channel === "group" ? c.group_hint : c.admin_hint);
+  function configure(d, key, wantRecovery, initialChannel = d.config.alerts_channel) {
+    const c = d.config;
+    let channel = initialChannel === "group" ? "group" : "private";
+    const enabled = toggle("启用报错通知", c.alerts_enabled, clearError, "alerts_enabled");
+    const recovery = toggle("恢复时再提醒一次", wantRecovery, clearError, "alerts_recovery");
+    const intensity = select("提醒灵敏度", levels, key, updateRule, { name: "alerts_preset" });
+    const explain = div("stack tight");
+    function clearError() {
+      $("prompt").querySelector(".notice.bad")?.remove();
     }
+    function updateRule() {
+      clearError();
+      fill(explain, rule(d, intensity.value), span("small muted", "持续报错合并提醒，30 分钟内不重复发送。"));
+    }
+    function recipient(kind) {
+      const group = kind === "group",
+        label = group ? "接收通知的 QQ 群号" : "管理员个人账号",
+        hint = group ? c.group_hint : c.admin_hint,
+        names = group ? c.group_platforms : c.platforms,
+        ids = Object.keys(names),
+        initial = c.selected_bots[kind],
+        botKey = group ? "alerts_group_bot" : "alerts_bot",
+        recipientKey = group ? "alerts_group" : "alerts_admin";
+      let removed = false;
+      const items = Object.create(null);
+      items[""] = "选择发送机器人";
+      for (const id of ids) items[id] = id + "  ·  " + names[id];
+      if (initial && !Object.hasOwn(items, initial)) items[initial] = initial + "（不可用）";
+      const bot = select(
+        "发送机器人",
+        items,
+        initial,
+        () => {
+          input.value = "";
+          update();
+        },
+        { name: botKey },
+      );
+      const input = h("input", {
+        type: "text",
+        name: recipientKey,
+        autocomplete: "off",
+        inputmode: group ? "numeric" : "text",
+        spellcheck: "false",
+        oninput: clearError,
+        "aria-label": label,
+        "aria-describedby": recipientKey + "-hint",
+      });
+      const drop = btn(
+        group ? "移除已存群号" : "移除已存账号",
+        () => {
+          input.value = "";
+          removed = true;
+          enabled.querySelector("input").checked = false;
+          update();
+          input.focus();
+        },
+        "trash-2",
+        "ghost slim",
+      );
+      const unavailable = div("small alert-channel-issue");
+      const keep = () => !!hint && !removed && bot.value === initial;
+      function update() {
+        clearError();
+        drop.hidden = !hint || removed;
+        input.placeholder = keep()
+          ? "已保存 " + hint + "，留空沿用"
+          : group
+            ? "输入一个纯数字 QQ 群号"
+            : {
+                aiocqhttp: "管理员的个人 QQ 号",
+                telegram: "个人用户 ID（正整数）",
+                dingtalk: "管理员的员工 ID",
+                lark: "管理员的 open_id（ou_ 开头）",
+                line: "管理员的用户 ID（U 开头）",
+                slack: "管理员的成员 ID（U 或 W 开头）",
+              }[names[bot.value]] || "管理员在该平台的个人账号";
+        unavailable.textContent = !ids.length
+          ? group
+            ? "没有可用的 OneBot 机器人，请先检查 QQ 连接。"
+            : "没有支持主动私聊的机器人，请先检查平台连接。"
+          : bot.value && !Object.hasOwn(names, bot.value)
+            ? "原机器人不可用。请检查连接，或改选机器人并重新填写接收目标。"
+            : "";
+        unavailable.hidden = !unavailable.textContent;
+      }
+      update();
+      const single = ids.length === 1 && ids[0] === initial;
+      const node = div(
+        "stack tight alert-recipient",
+        single
+          ? div("alert-auto small", icon("circle-check", 15), span("", "已自动选择机器人 "), h("b", {}, initial))
+          : field("发送机器人", bot),
+        unavailable,
+        field(label, input),
+        h(
+          "div",
+          { class: "muted small", id: recipientKey + "-hint" },
+          group
+            ? "请先让机器人加入群并允许发言。群成员都能看到报错摘要，建议使用私人通知群。群号无需加入管理员列表。"
+            : "仅限 AstrBot 管理员列表中的个人账号。想用私人通知群，请选「QQ 群聊」。",
+        ),
+        drop,
+      );
+      function read(on) {
+        const value = input.value.trim();
+        if (on && (!bot.value || !Object.hasOwn(names, bot.value)))
+          throw Error(unavailable.textContent || "请选择发送机器人。");
+        if (group && value && !/^[1-9][0-9]{3,19}$/.test(value)) {
+          input.focus();
+          throw Error("请填写一个纯数字 QQ 群号。");
+        }
+        if (on && !value && !keep()) {
+          input.focus();
+          throw Error(group ? "请填写接收通知的 QQ 群号。" : "请填写接收通知的管理员个人账号。");
+        }
+        if (!on && !value && !removed) return {};
+        if (removed && !value) return { [recipientKey]: "", [botKey]: "" };
+        const changes = {};
+        if (value) changes[recipientKey] = value;
+        if (value || bot.value !== initial) changes[botKey] = bot.value;
+        return changes;
+      }
+      return { node, read };
+    }
+    // 两份表单独立保留草稿，只提交当前显示的目标。
+    const forms = { private: recipient("private"), group: recipient("group") };
+    const active = div("stack", forms[channel].node);
+    const picker = choices(
+      "通知发到哪里",
+      channels,
+      channel,
+      (kind) => {
+        clearError();
+        channel = kind;
+        for (const el of picker.querySelectorAll("button")) {
+          const selected = el.dataset.channel === kind;
+          el.classList.toggle("active", selected);
+          el.setAttribute("aria-pressed", String(selected));
+        }
+        fill(active, forms[kind].node);
+      },
+      "data-channel",
+      "alert-channels time-picker",
+    );
     const save = btn(
       "保存通知设置",
       safe(async () => {
-        const on = enabled.querySelector("input").checked,
-          account = user.value.trim();
-        const keep = c.admin_hint && !cleared && bot.value === initial && !account;
-        if (on && (!bot.value || (!account && !keep)))
-          throw Error("请选择机器人并填写接收私信的管理员账号。");
+        const on = enabled.querySelector("input").checked;
         const payload = {
           action: "configure",
           alerts_enabled: on,
+          alerts_channel: channel,
           alerts_preset: intensity.value,
-          alerts_bot: bot.value,
           alerts_recovery: recovery.querySelector("input").checked,
+          ...forms[channel].read(on),
         };
-        if (!keep) payload.alerts_admin = account;
         save.disabled = true;
         try {
           await change(d, payload);
           if (save.isConnected) dlg.close();
-          notify(on ? "通知设置已保存" : "设置已保存，管理员私信已关闭");
+          notify(on ? "已保存通知设置 · " + channels[channel] : "设置已保存，报错通知已关闭");
         } finally {
           save.disabled = false;
         }
@@ -194,23 +273,22 @@
       "save",
       "primary",
     );
+    updateRule();
     const dlg = modal(
       "模型报错通知",
       div(
-        "stack",
+        "stack alert-form",
         enabled,
-        field("发送机器人", bot),
-        div("stack tight", field("管理员账号", user), note, drop),
-        field("提醒灵敏度", intensity),
-        explain,
+        div("stack tight", span("field-label", "通知发到哪里"), picker, active),
+        div("stack tight alert-level", field("提醒灵敏度", intensity), explain),
         recovery,
-        info(
-          "启用或更换接收人后从新请求开始。私信只含时间、服务商、模型、统计和主要发起方，不含聊天内容。暂停记录不影响通知。",
+        div(
+          "muted small",
+          "连续成功至少 3 次，且近 5 分钟无新错误时确认恢复。启用或换目标后不补发旧报错。通知不含聊天内容和错误原文。",
         ),
       ),
       [btn("取消", () => dlg.close()), save],
     );
-    update();
   }
   function mute(d) {
     const minutes = select("静默时长", { 30: "30 分钟", 60: "1 小时", 240: "4 小时", 1440: "24 小时" }, "60");
@@ -221,7 +299,7 @@
         try {
           await change(d, { action: "mute", minutes: +minutes.value });
           if (ok.isConnected) dlg.close();
-          notify("已暂停私信，事件仍会记录");
+          notify("已暂停通知，事件仍会记录");
         } finally {
           ok.disabled = false;
         }
@@ -240,18 +318,21 @@
     );
   }
   function test(d) {
+    const c = d.config,
+      group = c.alerts_channel === "group";
     confirmAction(
-      "发送测试私信",
+      group ? "发送群聊测试通知" : "发送测试私信",
       "将通过 " +
-        d.config.alerts_bot +
-        " 给已保存的管理员 " +
-        d.config.admin_hint +
-        " 发送一条固定测试消息，不调用模型。",
+        c.selected_bots[c.alerts_channel] +
+        (group ? " 向 QQ 群 " : " 向管理员 ") +
+        destination(c) +
+        " 发送一条固定测试消息，不调用模型。" +
+        (group ? "群成员均可看到这条消息，请确认群号尾号。" : ""),
       "确认发送",
       async () => {
         const next = await change(d, { action: "test", confirm: true });
         if (next.test_result !== "accepted") throw Error(next.results[next.test_result] || "发送失败");
-        setTimeout(() => notify("测试通知已交给平台，请在私聊中核对"), 0);
+        setTimeout(() => notify("测试通知已交给平台，请在" + (group ? "群聊" : "私聊") + "中核对"), 0);
       },
       false,
     );
@@ -259,25 +340,30 @@
   function settingsBar(d) {
     const c = d.config,
       on = c.alerts_enabled,
+      bot = c.selected_bots[c.alerts_channel],
+      to = destination(c),
+      offerGroup = on && !to && c.alerts_channel === "private" && Object.keys(c.group_platforms).length > 0,
       muted = isMuted(d);
     const now = on
       ? muted
         ? "静默中"
         : d.issue
-          ? "检查异常"
+          ? !to || !bot
+            ? "待配置"
+            : "检查异常"
           : d.last_check
             ? "监测中"
             : "等待检查"
       : "已关闭";
     return panel(
-      ["管理员私信", tag(now, !on ? "" : muted || d.issue ? "warn" : "ok")],
+      ["报错通知", tag(now, !on ? "" : muted || d.issue ? "warn" : "ok")],
       div(
         "stack tight",
         rule(d, c.alerts_preset),
         div(
           "row wrap small muted",
           span("inline", icon("sliders-horizontal", 14), levels[c.alerts_preset] || "未设置"),
-          on && span("", c.alerts_bot + " · " + c.admin_hint),
+          on && to && span("alert-address", [bot, channels[c.alerts_channel], to].filter(Boolean).join(" · ")),
           span("", c.alerts_recovery ? "含恢复提醒" : "仅提醒报错"),
           on && d.last_check && span("", "最近检查 " + date(d.last_check, true)),
           muted && span("", "静默至 " + date(d.muted_until, true)),
@@ -286,6 +372,13 @@
         on &&
           div(
             "row wrap",
+            offerGroup &&
+              btn(
+                "设置 QQ 通知群",
+                () => configure(d, c.alerts_preset, c.alerts_recovery, "group"),
+                "messages-square",
+                "slim",
+              ),
             muted
               ? btn(
                   "解除静默",
@@ -297,7 +390,11 @@
                   "slim",
                 )
               : btn("临时静默", () => mute(d), "pause", "slim"),
-            !muted && btn("测试私信", () => test(d), "send", "slim"),
+            !muted &&
+              !d.issue &&
+              to &&
+              bot &&
+              btn(c.alerts_channel === "group" ? "测试群通知" : "测试私信", () => test(d), "send", "slim"),
             btn("查看通知历史", () => open("history"), "history", "slim ghost"),
           ),
       ),
@@ -426,7 +523,7 @@
       "div",
       { class: "alert-outcome", "aria-live": "polite", "aria-atomic": "true" },
       div("muted row", icon("bell-ring"), "按这段历史估算"),
-      div("alert-amount", h("b", {}, fmt(a.reports + r)), " 条私信"),
+      div("alert-amount", h("b", {}, fmt(a.reports + r)), " 条通知"),
       div(
         "small muted",
         fmt(a.reports) + " 条报错 · " + fmt(r) + " 条恢复 · " + fmt(p.errors) + " 次请求报错",
@@ -475,7 +572,7 @@
     const pane = div("stack tight");
     const title = div(
       "between wrap",
-      h("h2", { class: "row" }, icon("messages-square"), simulated ? "管理员私信预览" : "事件详情"),
+      h("h2", { class: "row" }, icon("messages-square"), simulated ? "通知预览" : "事件详情"),
       tag(...eventState(e, d)),
     );
     const mark = (text, time, ic = "clock-3") =>
@@ -719,7 +816,7 @@
                   span("small muted", date(row.ts, true)),
                 ),
                 span("alert-line", row.model || "通道测试", span("small muted", row.provider || "固定文本")),
-                span("small muted", row.bot + " · " + row.to),
+                span("small muted", [row.bot, channels[row.channel || "private"], row.to].filter(Boolean).join(" · ")),
                 tag(
                   d.results[row.result] || "待核对",
                   status(row) === "accepted" ? "ok" : status(row) === "problem" ? "warn" : "",
@@ -769,7 +866,7 @@
                 div(
                   "row muted small alert-safety",
                   icon("shield-check"),
-                  "尚未开启私信，仍可查看报错和试算通知次数。",
+                  "尚未开启通知，仍可查看报错和试算通知次数。",
                 ),
               recentErrors(d),
               (d.config.alerts_enabled || d.events.length > 0) &&
@@ -796,17 +893,17 @@
           {},
           "每 " +
             d.interval +
-            " 秒检查新请求。持续报错只提醒一次，同一线路 30 分钟内不重复通知。一分钟最多尝试 6 条自动私信。超过 24 小时没有再报错时，后续报错可单独成件。",
+            " 秒检查新请求。持续报错只提醒一次，同一线路 30 分钟内不重复通知。一分钟最多尝试 6 条自动通知。超过 24 小时没有再报错时，后续报错可单独成件。",
         ),
         h(
           "p",
           {},
-          "只有连续成功至少 3 次、且 5 分钟没有新错误才确认恢复。恢复私信只发给此前已成功提交报错通知的同一管理员。",
+          "只有连续成功至少 3 次、且 5 分钟没有新错误才确认恢复。恢复通知只发到此前已成功提交报错提醒的同一群聊或私聊。",
         ),
         h(
           "p",
           {},
-          "历史试算按请求开始时间选取范围、按完成时间判断触发。估算假设私信通道正常且未静默。实际提醒还会受到启用时刻、限频、写入延迟和收件人设置影响。",
+          "历史试算按请求开始时间选取范围、按完成时间判断触发。估算假设通知通道正常且未静默。实际提醒还会受到启用时刻、限频、写入延迟和接收目标设置影响。",
         ),
         h(
           "p",

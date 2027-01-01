@@ -10,7 +10,7 @@ import tempfile
 import time
 from pathlib import Path
 from types import MethodType, SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 
 async def check(folder):
@@ -145,7 +145,14 @@ async def check(folder):
             assert priced["totals"]["per_call_billed"] == 604
             assert priced["totals"]["token_priced"] == 0
             assert priced["totals"]["cost"] == 0.71
-            assert sorted(c["cost"] for c in priced["callers"]) == [0.03, 0.04, 0.04, 0.2, 0.2, 0.2]
+            assert sorted(c["cost"] for c in priced["callers"]) == [
+                0.03,
+                0.04,
+                0.04,
+                0.2,
+                0.2,
+                0.2,
+            ]
             print("REAL_HOST_BILLING", priced["total"], "requests, 604 billable, 0.71 verified")
             print(
                 "REAL_HOST_CONCURRENCY",
@@ -220,11 +227,66 @@ async def check_alerts(folder, ledger, call, plugin_scope):
     assert simulated["presets"]["balanced"]["reports"] == 1
     assert len(sent) == 2
     await monitor.stop()
+    await check_group(plugin, call, plugin_scope)
     print(
         "REAL_HOST_ALERTS",
         simulated["total"],
         "requests, one error and one recovery to fake adapter",
     )
+
+
+async def check_group(plugin, call, plugin_scope):
+    """运行真实的 QQ 会话分派和消息转换。协议端和指标上报全部替换为本地模拟。"""
+    from astrbot.core.platform.platform import Platform
+    from astrbot.core.platform.sources.aiocqhttp.aiocqhttp_platform_adapter import (
+        AiocqhttpAdapter,
+    )
+    from astrbot_plugin_llm_trace.notifications import Monitor
+
+    adapter = object.__new__(AiocqhttpAdapter)
+    adapter.meta = lambda: SimpleNamespace(id="test-qq", name="aiocqhttp")
+    adapter.bot = SimpleNamespace(send_group_msg=AsyncMock(), send_private_msg=AsyncMock())
+    plugin.context.platform_manager.platform_insts = [adapter]
+    plugin.config.update(alerts_channel="group", alerts_group="987654321")
+    monitor = Monitor(plugin)
+    with (
+        patch.object(Platform, "send_by_session", new_callable=AsyncMock),
+        plugin_scope("demo/group"),
+    ):
+        await monitor.poll()
+        for _ in range(6):
+            try:
+                async with call("group-model"):
+                    raise ValueError("synthetic_failure")
+            except ValueError as exc:
+                assert str(exc) == "synthetic_failure"
+        await plugin.ledger.writer.flush()
+        await monitor.poll()
+        adapter.bot.send_group_msg.assert_awaited_once()
+        for _ in range(3):
+            async with call("group-model"):
+                pass
+        await plugin.ledger.writer.flush()
+        await monitor.poll(time.time() + 301)
+        assert await monitor.test() == "accepted"
+        assert adapter.bot.send_group_msg.await_count == 3
+        for args, marker in zip(
+            adapter.bot.send_group_msg.await_args_list,
+            ("集中报错", "已恢复", "手动测试"),
+            strict=True,
+        ):
+            assert args.kwargs["group_id"] == 987654321
+            assert all(part["type"] == "text" for part in args.kwargs["message"])
+            assert marker in str(args.kwargs["message"])
+            assert "synthetic_failure" not in str(args.kwargs["message"])
+        adapter.bot.send_private_msg.assert_not_awaited()
+        assert "987654321" not in str(await monitor.summary())
+        assert (await monitor.preview("24h"))["total"] == 623
+        print(
+            "REAL_HOST_ONEBOT_GROUP",
+            "623 requests, error/recovery/test routed to fake group only",
+        )
+    await monitor.stop()
 
 
 if __name__ == "__main__":

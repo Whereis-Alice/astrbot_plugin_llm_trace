@@ -20,6 +20,7 @@ async def check(browser, tmp, width, shots):
     # 无用量、错误、中断以及不同服务商。让导出分为两页。
     db = sqlite3.connect(bridge.plugin.ledger.path)
     db.execute("UPDATE chat_request_stats SET token_output=NULL WHERE id=1")
+    db.execute("UPDATE chat_request_stats SET provider_id='primary/endpoint:demo'")
     db.execute("""INSERT INTO chat_request_stats SELECT id+126,created_at,'other',
         provider_model,umo,conversation_id,plugin_id,status,token_input_other,token_input_cached,
         token_output,duration,time_to_first_token FROM chat_request_stats""")
@@ -93,6 +94,11 @@ async def check(browser, tmp, width, shots):
         await expect(first).to_contain_text("只能设置一次")
         assert "per_call_prices" not in cfg
         await second.locator("input").nth(1).fill("primary")
+        await expect(second).to_contain_text("使用完整 ID · primary/endpoint:demo")
+        await snap("suggest")
+        await second.locator(".rate-suggestion").click()
+        await expect(second.locator("input").nth(1)).to_have_value("primary/endpoint:demo")
+        assert "per_call_prices" not in cfg
         await second.locator("select").select_option("all")
         await expect(first).to_contain_text(f"63 次请求，按 {completed} 次计价")
         await expect(second).to_contain_text("63 次请求，按 63 次计价，约 CNY 1.89")
@@ -104,7 +110,7 @@ async def check(browser, tmp, width, shots):
         assert cfg["per_call_prices"][1]["charge"] == "all"
         assert cfg["price_table"] == old_table and cfg["exclude_sessions"] == "a\r\nb"
         assert cfg["alerts_admin"] == "00123"
-        await first.locator("button").click()
+        await first.get_by_role("button", name="移除按次规则").click()
         await expect(rules).to_have_count(1)
         await button("放弃更改").click()
         await expect(rules).to_have_count(2)

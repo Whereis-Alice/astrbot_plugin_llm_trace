@@ -9,7 +9,7 @@ import time
 from . import pricing, privacy
 from .config_layout import SCHEMA
 
-# 通知需要私聊目标和管理员校验。普通采集接口不能绕过专用接口修改，或读出个人账号。
+# 通知有独立的接收目标校验。普通采集接口不能绕过专用接口修改，或读出账号和群号。
 PUBLIC = {k for k in SCHEMA if not k.startswith("alerts_")} - {"storage_dir", "enable_webapi"}
 
 

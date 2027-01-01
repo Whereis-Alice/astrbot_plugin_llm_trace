@@ -77,7 +77,7 @@
     fill(
       $("brand"),
       pulseLogo,
-      div("branding", h("b", {}, "LLM Trace"), span("brand-version", "AstrBot  /  v2.3")),
+      div("branding", h("b", {}, "LLM Trace"), span("brand-version", "AstrBot  /  v2.4")),
     );
     const navEntries = Object.entries(views);
     const link = ([key, [label, ic]]) =>
@@ -175,7 +175,7 @@
       plugins: "区分请求发起方与内容修改来源",
       models: S.conversationView ? "对话追踪记录 · 按对话统计" : "原生请求 · 每次上游尝试计一次",
       tools: "查看工具清单、实际调用与耗时",
-      issues: "对话异常、模型报错与管理员通知",
+      issues: "对话异常、模型报错与通知",
       settings: "采集、隐私、计价与保留策略",
     }[S.view];
     const pause = safe(async (e) => {

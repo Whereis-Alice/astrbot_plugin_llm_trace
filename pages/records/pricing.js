@@ -10,7 +10,7 @@
     const models = h("datalist", { id: "knownModels" });
     const list = div("rate-list");
     const blank = div("rate-blank", "还没有按次规则。按 Token 付费的模型只需填写下方价格表。");
-    const empty = span("help", "从历史请求中选择模型，或输入完整名称。服务商留空时匹配所有同名模型。");
+    const empty = span("help", "先选模型。限定服务商时请选完整 ID，保留斜杠后的内容。留空即可匹配所有同名模型。");
     const add = btn("添加模型", () => insert({}, true), "plus", "slim");
     const root = div(
       "stack tight rate-editor",
@@ -80,7 +80,19 @@
       });
       for (const el of [model, provider, rate, charge]) el.setAttribute("aria-describedby", preview.id);
       const unit = span("muted", currency());
-      const row = { model, provider, providers, rate, unit, charge, preview };
+      // 在输入框失焦触发 change 时保留按钮节点，点击和键盘确认都能正常生效。
+      const suggestion = btn(
+        "",
+        () => {
+          provider.value = suggestion.value;
+          changed();
+          provider.focus();
+        },
+        "",
+        "slim rate-suggestion",
+        { hidden: true },
+      );
+      const row = { model, provider, providers, rate, unit, charge, preview, suggestion };
       const remove = ib(
         "移除按次规则",
         () => {
@@ -103,7 +115,7 @@
           field("收费范围", charge),
         ),
         providers,
-        div("between rate-foot", preview, remove),
+        div("between rate-foot", div("rate-result", preview, suggestion), remove),
       );
       rows.push(row);
       list.append(row.node);
@@ -149,6 +161,7 @@
         for (const el of [row.model, row.provider, row.rate, row.charge])
           el.setAttribute("aria-invalid", String(error?.[0] === el));
         row.preview.classList.toggle("rate-error", !!error);
+        row.suggestion.hidden = true;
         if (error) {
           firstError ||= error;
           row.preview.textContent = error[1];
@@ -164,13 +177,22 @@
           : !matches.length
             ? "历史请求中未找到此模型，请核对大小写。"
             : r.provider && !selected.length
-              ? "没有匹配此服务商的历史请求，请核对 ID。"
+              ? "近 7 天没有匹配此服务商的请求，请核对完整 ID。"
               : "近 7 天试算 · " +
                 fmt(calls) +
                 " 次请求，按 " +
                 fmt(billed) +
                 " 次计价，约 " +
                 price(billed * r.price, currency());
+        if (r.provider && !selected.length) {
+          const possible = matches.filter((it) => it.provider?.startsWith(r.provider + "/"));
+          if (possible.length === 1) {
+            const id = possible[0].provider;
+            row.suggestion.value = id;
+            row.suggestion.textContent = "使用完整 ID · " + id;
+            row.suggestion.hidden = false;
+          }
+        }
       });
       return firstError;
     }
