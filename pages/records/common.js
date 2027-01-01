@@ -95,7 +95,7 @@ const Trace = (() => {
       ? "未计价"
       : (currency || S.cfg.currency || "CNY") +
         " " +
-        Number(cost).toLocaleString("zh-CN", { maximumFractionDigits: 8 });
+        Number(cost).toLocaleString("zh-CN", { maximumFractionDigits: 9 });
   const stringify = (obj) => (typeof obj === "string" ? obj : (JSON.stringify(obj, null, 2) ?? ""));
   const stateNames = {
     completed: "已完成",

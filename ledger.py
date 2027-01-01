@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import insights, privacy
+from .pricing import SCALE, Pricing
 
 FIELDS = (
     "id",
@@ -50,6 +51,39 @@ def seconds_ms(x):
     return round(x * 1000, 2) if x is not None else None
 
 
+def _billing():
+    return {
+        "priced": 0,
+        "per_call_matched": 0,
+        "per_call_billed": 0,
+        "token_priced": 0,
+        "_call_units": 0,
+        "_token_units": 0,
+    }
+
+
+def _bill(d, quote):
+    if quote.units is None:
+        return
+    d["priced"] += 1
+    if quote.mode == "per_call":
+        d["per_call_matched"] += 1
+        d["per_call_billed"] += int(quote.billable)
+        d["_call_units"] += quote.units
+    else:
+        d["token_priced"] += 1
+        d["_token_units"] += quote.units
+
+
+def _finish_bill(d):
+    calls = d.pop("_call_units")
+    tokens = d.pop("_token_units")
+    d["per_call_cost"] = calls / SCALE
+    d["token_cost"] = tokens / SCALE
+    d["cost"] = (calls + tokens) / SCALE
+    return d
+
+
 def _summary(name):
     return {
         "name": name,
@@ -60,8 +94,7 @@ def _summary(name):
         "other": 0,
         "plugin_calls": 0,
         "known": 0,
-        "priced": 0,
-        "cost": 0.0,
+        **_billing(),
         "input": 0,
         "output": 0,
         "cache": 0,
@@ -72,7 +105,7 @@ def _summary(name):
     }
 
 
-def _apply(d, status, has_plugin, pt, ct, cache, price, duration, first, created):
+def _apply(d, status, has_plugin, pt, ct, cache, quote, duration, first, created):
     d["calls"] += 1
     d[status if status in STATUSES else "other"] += 1
     d["plugin_calls"] += has_plugin
@@ -86,9 +119,7 @@ def _apply(d, status, has_plugin, pt, ct, cache, price, duration, first, created
         d["times"].append(duration)
     if first is not None:
         d["ttft"].append(first)
-    if price is not None:
-        d["priced"] += 1
-        d["cost"] += price
+    _bill(d, quote)
     if created > d["last"]:
         d["last"] = created
 
@@ -102,7 +133,7 @@ def _end(d):
     d["max_ms"] = seconds_ms(times[-1]) if times else None
     d["first_ms"] = insights.percentile([x * 1000 for x in d.pop("ttft")], 0.5)
     d["tokens"] = d["input"] + d["output"]
-    d["cost"] = round(d["cost"], 9)
+    _finish_bill(d)
     d["last_ts"] = stamp(d.pop("last")) if d.get("last") else None
     d.pop("last", None)
     return d
@@ -184,6 +215,32 @@ class RequestLedger:
                 self.path = Path(DB_PATH)
                 self.writer = getattr(db_helper, "chat_usage_writer", None)
 
+    def price_options(self):
+        """设置页只需要模型、服务商和最近 7 天的次数，不加载会话和请求明细。"""
+        if self.path is None or not self.path.is_file():
+            return {"available": False}
+        now = time.time()
+        try:
+            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=4)
+            with contextlib.closing(conn):
+                rows = conn.execute(
+                    """SELECT provider_model, provider_id,
+                       SUM(CASE WHEN created_at BETWEEN ? AND ? THEN 1 ELSE 0 END),
+                       SUM(CASE WHEN status='completed' AND created_at BETWEEN ? AND ? THEN 1 ELSE 0 END)
+                       FROM chat_request_stats WHERE COALESCE(provider_model,'') != ''
+                       GROUP BY provider_model, provider_id ORDER BY 3 DESC, 1, 2""",
+                    (utc(now - 7 * 86400), utc(now)) * 2,
+                )
+                return {
+                    "available": True,
+                    "items": [
+                        {"model": m, "provider": p or "", "calls": n, "completed": done}
+                        for m, p, n, done in rows
+                    ],
+                }
+        except (OSError, sqlite3.DatabaseError):
+            return {"available": False}
+
     async def fetch(self, params):
         flushed = None
         if callable(getattr(self.writer, "flush", None)):
@@ -211,7 +268,7 @@ class RequestLedger:
         size = max(1, min(200, int(params.get("page_size") or 30)))
         minimum = str(params.get("rows_only") or "").lower() in ("1", "true")
         config = dict(self.config)
-        prices = privacy.effective_prices(config)
+        prices = Pricing(config)
         groups = privacy.entries(config.get("exclude_groups"))
         excluded = privacy.entries(config.get("exclude_sessions"))
         conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=4)
@@ -247,13 +304,16 @@ class RequestLedger:
                 item["plugin_id"] = item.get("plugin_id") or None
                 if not _access(item["umo"], config, excluded, groups):
                     item["umo"] = item["conversation_id"] = privacy.MASK
-                item["cost"] = cost_row(
-                    prices,
+                pt = _input_total(item["token_input_other"], item["token_input_cached"])
+                quote = prices.quote(
                     item["model"],
-                    item["token_input_other"],
-                    item["token_input_cached"],
+                    item["provider_id"],
+                    pt,
                     item["token_output"],
+                    item["token_input_cached"],
+                    status=item["status"] or "other",
                 )
+                item.update(quote.fields(), currency=prices.currency)
                 items.append(item)
             data = {
                 "available": True,
@@ -266,7 +326,9 @@ class RequestLedger:
                 "page": page,
                 "page_size": size,
                 "items": items,
-                "currency": config.get("currency", "CNY"),
+                "currency": prices.currency,
+                "pricing_revision": prices.revision,
+                "pricing_warnings": prices.warnings,
             }
             if minimum:
                 return data
@@ -290,7 +352,7 @@ class RequestLedger:
             models, providers, callers, series = {}, {}, {}, {}
             statuses = collections.Counter()
             totals = _summary("全部")
-            pairs = collections.Counter()
+            pairs = {}
             hourly = window in ("24h", "3d", "today") or window == "custom" and end - since <= 3 * 86400
             query = f"""SELECT created_at,provider_id,provider_model,plugin_id,status,token_input_other,token_input_cached,
                         token_output,duration,time_to_first_token FROM chat_request_stats WHERE {where}"""
@@ -299,8 +361,8 @@ class RequestLedger:
                 created, provider, model, plugin, status, other, cache, ct, duration, first = row
                 model = model or DEFAULT_MODEL
                 caller = plugin or DEFAULT_PLUGIN
-                pt = None if other is None and cache is None else (other or 0) + (cache or 0)
-                cost = insights.cost(prices, model, pt, ct, cache)
+                pt = _input_total(other, cache)
+                quote = prices.quote(model, provider, pt, ct, cache, status=status or "other")
                 if model not in models:
                     models[model] = _summary(model)
                 if provider not in providers:
@@ -308,7 +370,13 @@ class RequestLedger:
                 if caller not in callers:
                     callers[caller] = _summary(caller)
                 statuses[status] += 1
-                pairs[caller, model] += 1
+                pair = pairs.get((caller, model))
+                if pair is None:
+                    pair = pairs[caller, model] = {
+                        "caller": caller, "model": model, "calls": 0, **_billing()
+                    }
+                pair["calls"] += 1
+                _bill(pair, quote)
                 # 使用本地自然日分组，小时分组保留对应 UTC 小时，防止夏令时回拨合并两次。
                 hour_key = created[:13]
                 if hour_key not in day_cache:
@@ -324,14 +392,16 @@ class RequestLedger:
                         "aborted": 0,
                         "other": 0,
                         "tokens": 0,
+                        **_billing(),
                     }
                 point = series[bucket]
                 point["calls"] += 1
                 point[status if status in STATUSES else "other"] += 1
                 point["tokens"] += (pt or 0) + (ct or 0)
+                _bill(point, quote)
                 for group in (totals, models[model], providers[provider], callers[caller]):
                     _apply(
-                        group, status, int(bool(plugin)), pt, ct, cache, cost, duration, first, created
+                        group, status, int(bool(plugin)), pt, ct, cache, quote, duration, first, created
                     )
             points = []
             for key, point in sorted(series.items()):
@@ -350,19 +420,21 @@ class RequestLedger:
             def finish(group):
                 return [_end(d) for d in sorted(group.values(), key=lambda x: (-x["calls"], x["name"]))]
 
-            checks = [totals["calls"], sum(statuses.values()), sum(v["calls"] for v in points)]
-            checks.extend(sum(x["calls"] for x in m.values()) for m in (models, providers, callers))
-            if not all(n == matched for n in checks):
-                raise ValueError("账本总数与分组不一致，已暂停展示，请刷新核对。")
+            if totals["calls"] != matched or sum(statuses.values()) != matched:
+                raise ValueError("账本总数与状态不一致，已暂停展示，请刷新核对。")
+            for dimension in (models, providers, callers, pairs, series):
+                for key in ("calls", *_billing()):
+                    if sum(v[key] for v in dimension.values()) != totals[key]:
+                        raise ValueError("请求次数或费用与分组不一致，已暂停展示，请刷新核对。")
             data.update(
                 totals=_end(totals),
                 models=finish(models),
                 providers=finish(providers),
                 callers=finish(callers),
                 statuses=dict(statuses),
-                series=points,
+                series=[_finish_bill(point) for point in points],
                 combinations=[
-                    {"caller": k[0], "model": k[1], "calls": v} for k, v in pairs.most_common()
+                    _finish_bill(v) for v in sorted(pairs.values(), key=lambda x: -x["calls"])
                 ],
                 checked=True,
                 anonymous_label=DEFAULT_PLUGIN,
@@ -370,7 +442,7 @@ class RequestLedger:
             return data
 
 
-def cost_row(prices, model, other, cache, output):
+def _input_total(other, cache):
     if other is None and cache is None:
         return None
-    return insights.cost(prices, model, (other or 0) + (cache or 0), output, cache)
+    return (other or 0) + (cache or 0)

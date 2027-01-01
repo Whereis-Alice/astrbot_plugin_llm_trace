@@ -37,7 +37,8 @@
   const windows = { "24h": "24 小时", "3d": "3 天", "7d": "7 天", "30d": "30 天", all: "全部" };
   const num = (k) => (r) => fmt(r[k]);
   const duration = (k) => (r) => ms(r[k]);
-  const cost = (r) => (r.priced ? price(r.cost, S.data.currency) : "未计价");
+  const cost = (r) =>
+    r.priced ? price(r.cost, S.data.currency) : r.per_call_records ? "见逐次统计" : "未计价";
   const go = (params = {}) =>
     T.gotoRecords({
       start_ts: S.data.since || undefined,
@@ -72,6 +73,16 @@
     native: {
       概况: [0, 1, 2, 3, 4, 5, "plugin_calls", "tokens", "p95"],
       用量: [0, 1, "known", "input", "cache", "output", "tokens", "cost", "priced"],
+      费用: [
+        0,
+        1,
+        "per_call_matched",
+        "per_call_billed",
+        "per_call_cost",
+        "token_priced",
+        "token_cost",
+        "cost",
+      ],
       延迟: [0, 1, "avg_ms", "first_ms", "p50", "p95", "p99", "max_ms", "last_ts"],
     },
     conversation: {
@@ -81,7 +92,12 @@
     },
     attribution: { 概况: [0, 1, 2, 3, 4, 5, 10], 变化: [0, 1, 4, 6, 7, 8, 9] },
     invocation: { 概况: [0, 1, 2, 4, 5, 6, 7], 重复与占用: [0, 1, 3, 4, 8, 9, 10] },
-    request: { 概况: [0, 1, 2, 3, 4, 6, 7], 用量: [0, 1, 3, 8, 9, 10], 来源: [0, 1, 3, 4, 5] },
+    request: {
+      概况: [0, 1, 2, 3, 4, 6, 7],
+      用量: [0, 1, 3, 8, 9, 10, "cost"],
+      费用: [0, 1, 2, 3, 5, "pricing_mode", "unit_price", "cost"],
+      来源: [0, 1, 3, 4, 5],
+    },
   };
   function grid(title, rows, columns, options = {}) {
     const id = S.view + "/" + title.replace(/ · [\d,]+ 次$/, "");
@@ -504,7 +520,7 @@
         ["输入", num("input"), "input"],
         ["输出", num("output"), "output"],
         ["Token 合计", num("tokens"), "tokens"],
-        ["估算费用", cost, "cost"],
+        ["Token 估价", cost, "cost"],
         ["提示", num("issues"), "issues"],
         ["P95", duration("p95"), "p95"],
       ]),
@@ -549,7 +565,7 @@
         { sort: "estimate", layout: "attribution" },
       ),
       info(
-        "点插件名可查看相关记录。在同一条记录内，长度至少 20 字的相同新增片段计为重复。前后半段按所选时间的中点划分，比较估算新增 Token。费用按输入增量分摊，仅用于定位占用。",
+        "点插件名可查看相关记录。在同一条记录内，长度至少 20 字的相同新增片段计为重复。前后半段按所选时间的中点划分，比较估算新增 Token。仅按 Token 计价的输入费用参与分摊。",
       ),
     ];
   }
@@ -558,7 +574,7 @@
     return [
       div(
         "between wrap",
-        info("此处按对话记录分析输入输出。准确的上游请求次数请切换到逐次统计。"),
+        info("这里按对话分析用量，仅估算 Token 费用。按次费用和合计请查看逐次统计。"),
         btn("返回逐次统计", T.requests.back, "arrow-left", "primary"),
       ),
       div(
@@ -573,11 +589,11 @@
         ),
         kpi("缓存命中率", pct(t.cache, t.cache_inputs), fmt(t.cached_known) + " 条上报缓存", "zap"),
         kpi(
-          "估算费用",
+          "Token 估价",
           cost(t),
           fmt(t.priced) + " / " + fmt(t.calls) + " 条已计价",
           "chart-no-axes-combined",
-          () => T.navigate("settings"),
+          () => T.openPricing(),
         ),
       ),
       grid(
@@ -592,7 +608,7 @@
           ["命中率", (r) => pct(r.cache, r.cache_inputs)],
           ["输出", num("output"), "output"],
           ["合计", num("tokens"), "tokens"],
-          ["预估费用", cost, "cost"],
+          ["Token 估价", cost, "cost"],
           ["平均耗时", duration("avg_ms"), "avg_ms"],
           ["首 Token 中位数", duration("first_ms"), "first_ms"],
           ["P50", duration("p50"), "p50"],
@@ -790,6 +806,7 @@
     auto_cleanup_enabled: "启用定时清理",
     auto_cleanup_vacuum: "清理后回收空间",
   };
+  const expanded = new Set(["采集"]);
   function settingsPage() {
     const c = S.cfg,
       m = c.storage || {},
@@ -812,6 +829,7 @@
     function choice(k, title, opts) {
       return field(title, select(title, opts, c[k], null, { name: k }));
     }
+    const initial = new Map();
     const f = h("form", {
       id: "settingsForm",
       class: "stack",
@@ -822,18 +840,28 @@
           if (!el.name) continue;
           let val = el.type === "checkbox" ? el.checked : el.value;
           if (typeof c[el.name] === "number" && val !== "") val = Number(val);
-          if (val !== c[el.name]) updates[el.name] = val;
+          if (val !== initial.get(el.name)) updates[el.name] = val;
         }
+        if (editor.dirty()) {
+          reveal(billing);
+          if (!editor.validate()) return;
+          updates.per_call_prices = editor.read();
+        }
+        if (["price_table", "currency", "per_call_prices"].some((k) => k in updates))
+          updates.pricing_revision = c.pricing_revision;
         if (!Object.keys(updates).length) {
           notify("设置没有变化");
           return;
         }
         const save = async () => {
           saveBtn.disabled = true;
+          f.inert = true;
+          changeCount.textContent = "正在保存…";
           try {
             await T.updateSettings(updates);
             notify("设置已保存");
           } finally {
+            f.inert = false;
             trackChanges();
           }
         };
@@ -852,16 +880,23 @@
         } else await save();
       }),
     });
+    const editor = T.priceEditor(c, f, trackChanges);
     const saveBtn = h("button", { type: "submit", class: "primary" }, icon("save"), "保存设置");
     const changeCount = h("span", { class: "save-note small muted", role: "status" }, "设置已同步");
     const revert = btn("放弃更改", () => settingsPage(), "rotate-ccw", "ghost");
     function trackChanges() {
       const pending = Array.from(f.elements).filter((el) => {
         if (!el.name) return false;
-        if (el.type === "checkbox") return el.checked !== !!c[el.name];
-        return el.value !== String(c[el.name] ?? "");
+        if (el.type === "checkbox") return el.checked !== initial.get(el.name);
+        if (el.type === "number" && el.value !== "") return Number(el.value) !== initial.get(el.name);
+        return el.value !== String(initial.get(el.name) ?? "");
       });
-      const n = pending.length;
+      editor.refresh();
+      for (const [node] of disclosures) {
+        const dirty = pending.some((el) => node.contains(el)) || (node === billing && editor.dirty());
+        node.classList.toggle("section-pending", dirty);
+      }
+      const n = pending.length + Number(editor.dirty());
       f.dataset.dirty = n ? "1" : "0";
       changeCount.textContent = n ? n + " 项待保存" : "设置已同步";
       saveBtn.disabled = !n;
@@ -871,6 +906,7 @@
     }
     f.addEventListener("input", trackChanges);
     f.addEventListener("change", trackChanges);
+    f.addEventListener("invalid", (e) => reveal(e.target.closest(".panel")), true);
     const capture = panel(
       "采集范围",
       div(
@@ -955,18 +991,23 @@
       ),
     );
     const billing = panel(
-      "上下文与估价",
+      "模型计价与上下文",
       div(
         "stack",
+        (c.pricing_warnings || []).map((message) => info(message, "warn")),
         div(
           "fields",
-          choice(
-            "currency",
-            "价格单位（不换汇）",
-            Object.fromEntries(["CNY", "USD", "EUR", "JPY", "HKD", "TWD"].map((k) => [k, k])),
-          ),
+          choice("currency", "价格单位（不换汇）", {
+            CNY: "人民币（CNY）",
+            USD: "美元（USD）",
+            EUR: "欧元（EUR）",
+            JPY: "日元（JPY）",
+            HKD: "港币（HKD）",
+            TWD: "新台币（TWD）",
+          }),
           input("context_window", "默认上下文窗口", "number", "0 为沿用框架可用数据。"),
         ),
+        editor.root,
         input(
           "price_table",
           "每百万 Token 价格表（JSON）",
@@ -981,7 +1022,14 @@
         ),
       ),
     );
-    f.append(capture, privacy, plan, billing, div("save-bar", changeCount, revert, saveBtn));
+    f.append(capture, privacy, billing, plan, div("save-bar", changeCount, revert, saveBtn));
+    for (const el of f.elements) {
+      if (!el.name) continue;
+      initial.set(
+        el.name,
+        el.type === "checkbox" ? el.checked : typeof c[el.name] === "number" ? Number(el.value) : el.value,
+      );
+    }
     const target = h("input", {
       type: "text",
       placeholder: "粘贴单个会话的完整 UMO",
@@ -1131,25 +1179,70 @@
       ),
     );
     const sections = [
-      [capture, "采集", "activity"],
-      [privacy, "隐私", "shield-check"],
-      [plan, "清理", "archive"],
-      [billing, "估价", "gauge"],
-      [debug, "调试", "square-terminal"],
-      [health, "存储", "database"],
+      [
+        capture,
+        "采集",
+        "activity",
+        c.enabled ? profiles[c.capture_profile] + " · " + modes[c.attribution_mode] : "已暂停",
+      ],
+      [privacy, "隐私", "shield-check", c.mask_secrets ? "凭据遮盖已开启" : "凭据遮盖已关闭"],
+      [
+        billing,
+        "计价",
+        "gauge",
+        c.pricing_warnings?.length
+          ? "需检查价格"
+          : c.currency + " · " + fmt(c.per_call_prices?.length || 0) + " 条按次规则",
+      ],
+      [
+        plan,
+        "清理",
+        "archive",
+        c.auto_cleanup_enabled
+          ? "每 " + c.auto_cleanup_interval_days + " 天 · " + c.auto_cleanup_time
+          : "未启用定时清理",
+      ],
+      [debug, "调试", "square-terminal", c.debug_active ? "调试中" : "未开启"],
+      [health, "存储", "database", bytes(m.storage_bytes) + " · " + fmt(m.records) + " 条记录"],
     ];
+    if (c.debug_active) expanded.add("调试");
+    if (c.pricing_warnings?.length) expanded.add("计价");
+    const disclosures = new Map();
+    function reveal(node) {
+      disclosures.get(node)?.(true);
+    }
     const nav = h(
       "nav",
       { class: "settings-nav", "aria-label": "配置章节" },
-      sections.map(([node, label, ic]) => {
+      sections.map(([node, label, ic, summary]) => {
         const heading = node.querySelector("h2");
-        heading.prepend(icon(ic, 17));
-        heading.tabIndex = -1;
+        const title = heading.textContent;
+        const body = node.lastElementChild;
+        body.id = "setting-" + ic;
+        const toggle = btn(
+          [span("section-name", title), span("section-status", summary), icon("chevron-down", 16)],
+          () => setOpen(body.hidden),
+          ic,
+          "section-toggle ghost",
+          { "aria-controls": body.id, "aria-label": title },
+        );
+        function setOpen(open) {
+          if (open) expanded.add(label);
+          else expanded.delete(label);
+          body.hidden = !open;
+          toggle.setAttribute("aria-expanded", String(open));
+          if (open && node === billing) editor.load();
+        }
+        disclosures.set(node, setOpen);
+        node.classList.add("settings-section");
+        fill(heading, toggle);
+        setOpen(expanded.has(label));
         return btn(
           label,
           () => {
+            setOpen(true);
             node.scrollIntoView({ block: "start" });
-            heading.focus({ preventScroll: true });
+            toggle.focus({ preventScroll: true });
           },
           ic,
           "slim",
@@ -1158,11 +1251,23 @@
     );
     const alerts = div(
       "between wrap panel alert-shortcut",
-      div("stack tight", h("h2", {}, "模型报错通知"), span("muted small", "在异常中心试算提醒次数、设置管理员私信或临时静默。")),
+      div(
+        "stack tight",
+        h("h2", {}, "模型报错通知"),
+        span("muted small", "在异常中心试算提醒次数、设置管理员私信或临时静默。"),
+      ),
       btn("管理报错通知", () => T.alerts.open("live"), "bell-ring"),
     );
     fill($("content"), nav, f, debug, alerts, health);
     trackChanges();
+    if (S.pricingTarget) {
+      const request = S.pricingTarget;
+      S.pricingTarget = null;
+      reveal(billing);
+      billing.scrollIntoView({ block: "start" });
+      if (request.model) editor.focusRequest(request);
+      else billing.querySelector(".section-toggle").focus({ preventScroll: true });
+    }
   }
   Object.assign(T, { analysisPage, settingsPage, paintLive, grid, kpi });
 })(Trace);

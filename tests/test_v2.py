@@ -87,7 +87,11 @@ class DataTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.cfg = {"storage_dir": folder.name, "max_record_size_kb": 200, "capture_profile": "full"}
+        self.cfg = {
+            "storage_dir": folder.name,
+            "max_record_size_kb": 200,
+            "capture_profile": "full",
+        }
         self.db = Storage(None, self.cfg)
         self.addCleanup(self.db.close)
 
@@ -144,6 +148,22 @@ class DataTests(unittest.TestCase):
         self.assertEqual(stats["totals"]["p99"], 900)
         self.assertEqual(stats["models"][0]["cache"], 20)
         self.assertEqual(self.db.dashboard("all", "other")["totals"]["calls"], 0)
+
+    def test_per_call_is_not_estimated_from_record_count_or_shared_with_modifiers(self):
+        self.cfg["price_table"] = '{"test":{"input":2,"cached":1,"output":4,"limit":128000}}'
+        self.db.write(example(1))
+        self.assertEqual(self.db.dashboard("all")["totals"]["priced"], 1)
+        self.cfg["per_call_prices"] = [{"model": "test", "provider": "p", "price": 0.03}]
+        detail = self.db.get_detail("1")["analysis"]
+        self.assertEqual(detail["context_limit"], 128000)
+        self.assertEqual(detail["usage"]["unit_price"], 0.03)
+        self.assertIsNone(detail["usage"]["cost"])
+        stats = self.db.dashboard("all")
+        self.assertEqual(stats["totals"]["priced"], 0)
+        self.assertEqual(stats["totals"]["per_call_records"], 1)
+        self.assertTrue(all(item["priced"] == 0 for item in stats["plugins"]))
+        self.cfg["per_call_prices"][0]["provider"] = "other"
+        self.assertEqual(self.db.dashboard("all")["totals"]["priced"], 1)
 
     def test_policy(self):
         self.cfg.update(retention_days=7, error_retention_days=21)
@@ -283,7 +303,9 @@ class FlowTests(unittest.IsolatedAsyncioTestCase):
         self.e = hooks.Event("a")
         self.e.trace = FakeSpan()
         self.ctx = NS(
-            messages=[{"role": "user", "content": "agent"}], run_end_reason="completed", run_error=None
+            messages=[{"role": "user", "content": "agent"}],
+            run_end_reason="completed",
+            run_error=None,
         )
 
     async def submit(self, event=None):
@@ -469,7 +491,9 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
                 0.6,
                 None,
             )
-            for i, state in enumerate(("completed", "error", "completed", "aborted", "completed"), 1)
+            for i, state in enumerate(
+                ("completed", "error", "completed", "aborted", "completed"), 1
+            )
         ]
         con.executemany("INSERT INTO chat_request_stats VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
         con.commit()
@@ -498,7 +522,74 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             ],
             5,
         )
-        self.assertEqual(self.con.execute("SELECT COUNT(*) FROM chat_request_stats").fetchone()[0], 5)
+        self.assertEqual(
+            self.con.execute("SELECT COUNT(*) FROM chat_request_stats").fetchone()[0], 5
+        )
+
+    def test_price_without_usage_and_filtered_group_totals(self):
+        self.reader.config.update(
+            price_table='{"*":{"input":2,"output":6,"cached":1}}',
+            per_call_prices=[
+                {"model": "test", "price": 0.02},
+                {"model": "test", "provider": "source0", "price": 0.07, "charge": "all"},
+            ],
+        )
+        result = self.reader.read({"window": "all"})
+        self.assertEqual(result["total"], 5)
+        self.assertEqual(result["totals"]["per_call_billed"], 5)
+        self.assertEqual(result["totals"]["per_call_matched"], 5)
+        self.assertEqual(result["totals"]["token_priced"], 0)
+        self.assertEqual(result["totals"]["cost"], 0.2)
+        self.assertTrue(result["checked"])
+        self.assertEqual([r["cost"] for r in result["items"]], [0.02, 0.07, 0.02, 0.07, 0.02])
+        for key in ("series", "models", "providers", "callers", "combinations"):
+            self.assertAlmostEqual(sum(row["cost"] for row in result[key]), 0.2)
+        error = self.reader.read({"status": "error"})["items"][0]
+        self.assertIsNone(error["token_output"])
+        self.assertEqual(error["cost"], 0.07)
+        self.assertEqual(error["currency"], "CNY")
+        self.assertTrue(error["billable"])
+        self.assertEqual(self.reader.read({"scope": "plugin"})["totals"]["cost"], 0.14)
+        self.assertEqual(self.reader.read({"scope": "unassigned"})["totals"]["cost"], 0.06)
+        options = self.reader.price_options()
+        self.assertTrue(options["available"])
+        self.assertEqual(sum(x["calls"] for x in options["items"]), 5)
+        self.assertEqual(sum(x["completed"] for x in options["items"]), 3)
+        self.assertEqual(set(options["items"][0]), {"model", "provider", "calls", "completed"})
+
+    def test_only_completed_mixed_rates_and_precise_export(self):
+        self.reader.config.update(
+            currency="USD",
+            price_table='{"*":{"input":2,"output":6,"cached":1}}',
+            per_call_prices=[{"model": "test", "price": 0.000000001}],
+        )
+        self.con.execute("UPDATE chat_request_stats SET provider_model='other' WHERE id=1")
+        self.con.execute("UPDATE chat_request_stats SET token_output=NULL WHERE id=3")
+        self.con.commit()
+        full = self.reader.read({})
+        totals = full["totals"]
+        self.assertEqual(totals["cost"], 0.000054002)
+        self.assertEqual(totals["per_call_cost"], 0.000000002)
+        self.assertEqual(totals["token_cost"], 0.000054)
+        self.assertEqual(totals["per_call_matched"], 4)
+        self.assertEqual(totals["per_call_billed"], 2)
+        self.assertEqual(totals["token_priced"], 1)
+        self.assertEqual(totals["priced"], 5)
+        for i in (1, 3):
+            self.assertFalse(full["items"][i]["billable"])
+            self.assertEqual(full["items"][i]["cost"], 0)
+        exp = self.reader.read(
+            {"anchor": full["anchor"], "through_id": full["through_id"], "rows_only": True}
+        )
+        self.assertEqual(exp["items"], full["items"])
+        self.assertEqual(exp["pricing_revision"], full["pricing_revision"])
+        self.assertTrue(all(row["currency"] == "USD" for row in exp["items"]))
+        self.reader.config["per_call_prices"][0]["price"] = 0
+        free = self.reader.read({"model": "test"})
+        self.assertNotEqual(exp["pricing_revision"], free["pricing_revision"])
+        self.assertEqual(free["totals"]["cost"], 0)
+        self.assertEqual(free["totals"]["priced"], 4)
+        self.assertEqual(free["total"], 4)
 
     def test_pages_are_fixed_and_no_dupes(self):
         params = {"window": "all", "page_size": 2}
@@ -509,7 +600,9 @@ class LedgerTests(unittest.IsolatedAsyncioTestCase):
             (utc(self.ts),),
         )
         self.con.commit()
-        ids = [row["id"] for i in (1, 2, 3) for row in self.reader.read({**params, "page": i})["items"]]
+        ids = [
+            row["id"] for i in (1, 2, 3) for row in self.reader.read({**params, "page": i})["items"]
+        ]
         self.assertEqual(ids, [5, 4, 3, 2, 1])
         self.assertEqual(self.reader.read({"window": "all"})["total"], 6)
 

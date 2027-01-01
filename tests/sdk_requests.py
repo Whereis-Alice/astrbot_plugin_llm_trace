@@ -130,6 +130,23 @@ async def check(folder):
                 }
             )
             assert first == pin
+            ledger.config.update(
+                per_call_prices=[
+                    {"model": "retry", "price": 0.02, "charge": "all"},
+                    {"model": "stream", "price": 0.03},
+                    {"model": "no_usage", "price": 0.04},
+                    {"model": "bursts", "price": 0.001},
+                ],
+                price_table='{"*":{"input":100,"output":200}}',
+            )
+            priced = await ledger.fetch({"window": "all"})
+            assert priced["checked"] and priced["total"] == 605
+            assert priced["totals"]["per_call_matched"] == 605
+            assert priced["totals"]["per_call_billed"] == 604
+            assert priced["totals"]["token_priced"] == 0
+            assert priced["totals"]["cost"] == 0.71
+            assert sorted(c["cost"] for c in priced["callers"]) == [0.03, 0.04, 0.04, 0.2, 0.2, 0.2]
+            print("REAL_HOST_BILLING", priced["total"], "requests, 604 billable, 0.71 verified")
             print(
                 "REAL_HOST_CONCURRENCY",
                 after["total"],

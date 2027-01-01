@@ -57,6 +57,13 @@
   };
   const num = (k) => (r) => fmt(r[k]);
   const dur = (k) => (r) => ms(r[k]);
+  const amount = (r) => (r.priced ? price(r.cost, S.native.currency) : "未计价");
+  function priceMode(r) {
+    if (r.pricing_mode === "per_call")
+      return r.billable ? (r.unit_price === 0 ? "按次 · 免费" : "按次") : "按次 · 未收费";
+    if (r.pricing_mode === "tokens") return r.cost == null ? "Token · 缺用量" : "按 Token";
+    return r.pricing_mode === "invalid" ? "价格待修正" : "未设价格";
+  }
   const link = (text, fn) => btn(text, fn, "", "link");
   const q = { window: "7d", page: 1, page_size: 30 };
   // 这里仅存逐次统计的分组。对话用量由另一套数据和页面渲染，不写入分组状态。
@@ -80,7 +87,16 @@
     ["输出", num("output"), "output"],
     ["Token 合计", num("tokens"), "tokens"],
     ["已计价请求", num("priced"), "priced"],
-    ["估算费用", (r) => (r.priced ? price(r.cost, S.native.currency) : "未计价"), "cost"],
+    ["按次匹配", num("per_call_matched"), "per_call_matched"],
+    ["按次计费数", num("per_call_billed"), "per_call_billed"],
+    [
+      "按次小计",
+      (r) => (r.per_call_matched ? price(r.per_call_cost, S.native.currency) : "—"),
+      "per_call_cost",
+    ],
+    ["Token 计价数", num("token_priced"), "token_priced"],
+    ["Token 小计", (r) => (r.token_priced ? price(r.token_cost, S.native.currency) : "—"), "token_cost"],
+    ["估算费用", amount, "cost"],
     ["平均耗时", dur("avg_ms"), "avg_ms"],
     ["首 Token 中位数", dur("first_ms"), "first_ms"],
     ["P50", dur("p50"), "p50"],
@@ -190,6 +206,32 @@
       ),
     );
   }
+  function costSummary(d) {
+    const t = d.totals;
+    return div(
+      "stack tight",
+      (d.pricing_warnings || []).map((warning) => info(warning, "warn")),
+      div(
+        "price-strip",
+        div(
+          "price-total",
+          span("muted", "预估费用"),
+          h("strong", {}, t.priced ? price(t.cost, d.currency) : "未计价"),
+        ),
+        div(
+          "price-split",
+          t.per_call_matched > 0 &&
+            span("", "按次 " + fmt(t.per_call_billed) + " 次 · " + price(t.per_call_cost, d.currency)),
+          t.token_priced > 0 &&
+            span("", "Token " + fmt(t.token_priced) + " 次 · " + price(t.token_cost, d.currency)),
+          t.per_call_matched > t.per_call_billed &&
+            span("", "未收费 " + fmt(t.per_call_matched - t.per_call_billed) + " 次"),
+          t.calls > t.priced && span("", "未计价 " + fmt(t.calls - t.priced) + " 次"),
+        ),
+        btn("设置价格", () => T.openPricing(), "settings-2", "ghost slim"),
+      ),
+    );
+  }
   function banner(d) {
     return !d?.available
       ? info(d?.reason || "原生请求统计暂不可用。", "warn")
@@ -201,6 +243,7 @@
             btn("查看逐次明细", () => move({}, "rows", true), "arrow-up-right", "slim"),
           ),
           nativeCards(d),
+          costSummary(d),
           d.flushed === false && info("原生写入队列尚未排空，刷新后核对最新请求。", "warn"),
         );
   }
@@ -342,7 +385,14 @@
         ["非缓存输入", fmt(r.token_input_other)],
         ["缓存输入", fmt(r.token_input_cached)],
         ["输出", fmt(r.token_output)],
-        ["估算费用", price(r.cost, S.native.currency)],
+        ["计价方式", priceMode(r)],
+        ...(r.pricing_mode === "per_call"
+          ? [
+              ["每次单价", price(r.unit_price, r.currency)],
+              ["收费范围", r.charge === "all" ? "每次尝试" : "仅成功完成"],
+            ]
+          : []),
+        ["估算费用", price(r.cost, r.currency)],
         ["会话 UMO", r.umo],
         ["对话 ID", r.conversation_id],
       ]),
@@ -351,6 +401,17 @@
       ),
     );
     const actions = [btn("复制请求数据", () => T.copy(T.stringify(r)), "copy")];
+    if (r.model && r.model !== "（未提供模型）")
+      actions.push(
+        btn(
+          "设置按次价",
+          () => {
+            $("prompt").close();
+            T.openPricing(r);
+          },
+          "settings-2",
+        ),
+      );
     if (r.umo && r.umo !== "[已脱敏]")
       actions.push(
         btn(
@@ -386,6 +447,7 @@
         if (interrupted) return;
         if (!data.available || data.total !== d.total || !data.items.length)
           throw Error("原生统计已变化，请刷新后重新导出。");
+        if (data.pricing_revision !== d.pricing_revision) throw Error("价格设置已变化，请刷新后重新导出。");
         const lines = data.items.map((item) => {
           if (ids.has(item.id)) throw Error("快照发生变化，请刷新后重新导出。");
           ids.add(item.id);
@@ -508,6 +570,9 @@
           ["非缓存输入", num("token_input_other"), "token_input_other"],
           ["缓存输入", num("token_input_cached"), "token_input_cached"],
           ["输出", num("token_output"), "token_output"],
+          ["计价方式", priceMode, "pricing_mode"],
+          ["每次单价", (r) => (r.unit_price == null ? "—" : price(r.unit_price, d.currency)), "unit_price"],
+          ["估算费用", (r) => price(r.cost, d.currency), "cost"],
         ],
         { search: false, layout: "request" },
       ),
@@ -577,9 +642,16 @@
                 ["有用量的请求", fmt(t.known) + " / " + fmt(t.calls)],
                 ["未上报用量", fmt(t.calls - t.known)],
                 ["计价覆盖", fmt(t.priced) + " / " + fmt(t.calls)],
+                ["按次匹配", fmt(t.per_call_matched) + " 次"],
+                ["其中计费", fmt(t.per_call_billed) + " 次"],
+                ["按次小计", t.per_call_matched ? price(t.per_call_cost, d.currency) : "—"],
+                ["按 Token 计价", fmt(t.token_priced) + " 次"],
+                ["Token 小计", t.token_priced ? price(t.token_cost, d.currency) : "—"],
                 ["预估费用", cost],
               ]),
-              info("缓存输入已计入输入 Token。费用仅包含已配置价格且有用量的请求，缺少用量的请求仍会计次。"),
+              info(
+                "按次匹配后只按该规则估价，无需 Token 用量。仅成功收费时，失败与中断按 0 计入。其余请求按 Token 表估价，缺价格或缺用量的请求只计次。缓存输入已包含在输入总量中。",
+              ),
             ),
           ),
         "arrow-up-right",
@@ -820,6 +892,9 @@
                 ),
               "calls",
             ],
+            ["按次计费数", num("per_call_billed"), "per_call_billed"],
+            ["Token 计价数", num("token_priced"), "token_priced"],
+            ["估算费用", amount, "cost"],
           ],
         ),
       rows: () => pageOfRows(d),
@@ -863,6 +938,7 @@
       scope,
       d.flushed === false && info("宿主写入仍在进行，结果仅含已落账部分。", "warn"),
       nativeCards(d),
+      costSummary(d),
       active !== "rows" ? visualOverview(d) : null,
       subnav,
       (show[active] || show.models)(),

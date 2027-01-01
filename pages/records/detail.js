@@ -262,7 +262,7 @@
         ["输出 Token", fmt(u.completion_tokens)],
         ["缓存命中 Token", fmt(u.cached_tokens)],
         ["合计 Token", fmt(u.total_tokens)],
-        ["预估费用", price(u.cost, a.currency)],
+        usagePrice(u, a.currency),
         ["统计来源", u.source === "agent" ? "Agent 累计" : u.source === "response" ? "末轮响应" : "未上报"],
       ]),
       block("本轮输入", r.input?.prompt, {
@@ -586,6 +586,11 @@
         )
       : empty("本次没有捕获到工具调用");
   }
+  function usagePrice(u, currency) {
+    if (u.pricing_mode === "per_call")
+      return ["按次单价", price(u.unit_price, currency) + " / 次 · 总额见模型分析"];
+    return ["预估费用", price(u.cost, currency)];
+  }
   function usage() {
     const a = record.analysis || {},
       u = a.usage || {},
@@ -604,8 +609,10 @@
         ["缓存命中", fmt(u.cached_tokens)],
         ["首 Token", ms(ag.first_token_ms)],
         ["Agent 步数", fmt(ag.steps)],
-        ["费用估算", price(u.cost)],
+        usagePrice(u, a.currency),
       ]),
+      u.pricing_mode === "per_call" &&
+        info("一条对话可能包含多次模型请求。请在「模型分析 → 逐次明细」查看每次请求的费用。"),
       ag.usage && block("Agent 累计用量", ag.usage),
       block("末轮响应上报", Object.keys(last).length ? last : ""),
       h("h3", {}, "上下文窗口"),

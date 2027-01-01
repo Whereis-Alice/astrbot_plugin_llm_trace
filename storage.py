@@ -902,7 +902,10 @@ class Storage:
         return len(rows)
 
     def dashboard(self, window="7d", model=""):
-        key = (window, model, str(self.config.get("price_table")), self.config.get("currency"))
+        key = (
+            window, model, str(self.config.get("price_table")),
+            str(self.config.get("per_call_prices")), self.config.get("currency"),
+        )
         rev = self.revision
         current = self._cache.get(key)
         if current and current[0] == rev and time.monotonic() - current[1] < 12:

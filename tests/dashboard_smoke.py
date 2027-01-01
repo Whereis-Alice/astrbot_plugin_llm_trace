@@ -395,6 +395,7 @@ async def run(browser, width, height, tmp, shots):
                 await expect(page.locator("#content")).not_to_contain_text("读取失败")
                 await page.locator("#refreshNow").click()
                 await expect(page.locator("#content")).to_contain_text("模型请求次数")
+        await page.get_by_role("button", name="清理", exact=True).click()
         await expect(page.locator("[name=retention_days]")).to_have_value("7")
         await page.locator("[name=retention_days]").fill("21")
         await page.get_by_role("button", name="保存设置").click()

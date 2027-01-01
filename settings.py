@@ -5,30 +5,20 @@ from __future__ import annotations
 import json
 import re
 import time
-from pathlib import Path
 
-from . import privacy
+from . import pricing, privacy
+from .config_layout import SCHEMA
 
-with Path(__file__).with_name("_conf_schema.json").open(encoding="utf-8-sig") as source:
-    SCHEMA = json.load(source)
 # 通知需要私聊目标和管理员校验。普通采集接口不能绕过专用接口修改，或读出个人账号。
 PUBLIC = {k for k in SCHEMA if not k.startswith("alerts_")} - {"storage_dir", "enable_webapi"}
-BOUNDS = {
-    "retention_days": (0, 3650),
-    "error_retention_days": (0, 3650),
-    "auto_cleanup_interval_days": (1, 365),
-    "max_records": (0, 1000000),
-    "max_disk_mb": (0, 1048576),
-    "max_record_size_kb": (0, 1048576),
-    "context_window": (0, 100000000),
-    "flush_timeout_sec": (5, 86400),
-}
 
 
 def values(config):
     result = {key: config.get(key, SCHEMA[key]["default"]) for key in sorted(PUBLIC)}
     result["server_time"] = int(time.time())
     result["debug_active"] = privacy.mode_for(config, result["debug_session"]) == "debug"
+    result["pricing_revision"] = pricing.revision(config)
+    result["pricing_warnings"] = pricing.Pricing(config).warnings
     return result
 
 
@@ -45,13 +35,15 @@ def validate(body, parse_bool):
         if key == "debug_minutes":
             continue
         info = SCHEMA[key]
-        if info["type"] == "bool":
+        if key == "per_call_prices":
+            value = pricing.validate_rules(raw)
+        elif info["type"] == "bool":
             value = parse_bool(raw)
         elif info["type"] == "int":
             if not re.fullmatch(r"[0-9]+", str(raw)):
                 raise ValueError(f"{info['description']} 需要非负整数")
             value = int(raw)
-            lo, hi = BOUNDS[key]
+            lo, hi = info["min"], info["max"]
             if not lo <= value <= hi:
                 raise ValueError(f"{info['description']} 范围为 {lo} 至 {hi}")
         else:

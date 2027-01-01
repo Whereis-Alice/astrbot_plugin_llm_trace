@@ -20,7 +20,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
 
-from . import alerts, insights, privacy, settings
+from . import alerts, config_layout, insights, pricing, privacy, settings
 from .ledger import RequestLedger
 from .notifications import Monitor
 from .recorder import LLMRecorder
@@ -34,6 +34,11 @@ except Exception:
     logger = logging.getLogger("astrbot_plugin_llm_trace")
 
 PLUGIN_NAME = "astrbot_plugin_llm_trace"
+
+# StarManager 在导入 main 后、实例化插件前加载并规范化配置。
+_config_backup = config_layout.prepare_installed_config()
+if _config_backup:
+    logger.info("[llm_trace] 原配置已按组迁移，备份文件 %s", _config_backup.name)
 
 
 def optional_hook(name, **kwargs):
@@ -53,7 +58,7 @@ def _fmt_bytes(n: int) -> str:
 class LlmTracePlugin(Star):
     def __init__(self, context: Context, config: AstrBotConfig | dict | None = None):
         super().__init__(context)
-        self.config: Any = config if config is not None else {}
+        self.config: Any = config_layout.runtime_config(config)
         self._web = None
         self.recorder = LLMRecorder(self, self.config)
         self.ledger = RequestLedger(self.config)
@@ -277,6 +282,7 @@ class LlmTracePlugin(Star):
             ("analysis", self.api_analysis, ["GET"], "用量、异常与归属分析"),
             ("live", self.api_live, ["GET"], "进行中的请求与写入队列"),
             ("settings", self.api_settings, ["GET", "POST"], "采集、存储、调试与隐私设置"),
+            ("pricing/options", self.api_price_options, ["GET"], "按次计价的模型选项与近七天次数"),
             ("records/selection", self.api_selection, ["GET"], "固定导出范围与顺序"),
             ("records/batch", self.api_batch, ["POST"], "批量还原完整记录"),
             ("records/mark", self.api_mark, ["POST"], "收藏记录或保存备注"),
@@ -508,10 +514,19 @@ class LlmTracePlugin(Star):
     async def api_live(self):
         return self._web.json_response(self.recorder.live())
 
+    async def api_price_options(self):
+        return self._web.json_response(await asyncio.to_thread(self.ledger.price_options))
+
     async def api_settings(self):
         if str(self._web.request.method).upper() == "POST":
             try:
                 body = await self._web.request.json(default=None)
+                if isinstance(body, dict) and "pricing_revision" in body:
+                    body = dict(body)
+                    if body.pop("pricing_revision") != pricing.revision(self.config):
+                        return self._web.error_response(
+                            "价格设置已在别处更改，请刷新并核对后再保存。", status_code=409
+                        )
                 updates = settings.validate(body, self._parse_bool)
             except (TypeError, ValueError, OverflowError) as exc:
                 return self._web.error_response(str(exc), status_code=400)

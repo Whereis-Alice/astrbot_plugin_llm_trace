@@ -216,10 +216,3 @@ def pricing_table(raw: Any) -> dict:
             if k == "limit" and (not isinstance(v, int) or v < 1):
                 raise ValueError("上下文窗口必须是正整数")
     return value
-
-
-def effective_prices(config):
-    try:
-        return pricing_table(config.get("price_table"))
-    except (TypeError, ValueError):
-        return {}

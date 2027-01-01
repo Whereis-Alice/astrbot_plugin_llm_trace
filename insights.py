@@ -10,6 +10,7 @@ import time
 from datetime import datetime
 
 from . import codec, privacy
+from .pricing import Pricing
 
 WINDOWS = {"24h": 1, "3d": 3, "7d": 7, "30d": 30, "all": 0}
 PROFILES = ("lean", "standard", "full")
@@ -94,19 +95,6 @@ def tokens(rec: dict) -> tuple:
     except (TypeError, ValueError, OverflowError):
         cached = None
     return pt, ct, tt, cached, "agent" if runner else "response" if usage else "missing"
-
-
-def cost(table, model, pt, ct, cached):
-    rates = table.get(model) or table.get("*")
-    if not rates or pt is None or ct is None:
-        return None
-    cached = min(pt, cached or 0)
-    value = (
-        (pt - cached) * rates["input"]
-        + cached * rates.get("cached", rates["input"])
-        + ct * rates["output"]
-    )
-    return round(value / 1_000_000, 9)
 
 
 def context_parts(rec: dict) -> dict:
@@ -234,10 +222,12 @@ def save_aux(conn, rec, before_bytes: int, catalog, *, legacy=False):
 
 def details(rec, config):
     inp = rec.get("input") or {}
-    table = privacy.effective_prices(config)
-    model = (rec.get("provider") or {}).get("model") or ""
+    prices = Pricing(config)
+    table = prices.table
+    provider = rec.get("provider") or {}
+    model = provider.get("model") or ""
     pt, ct, tt, cache, source = tokens(rec)
-    price = cost(table, model, pt, ct, cache)
+    quote = prices.quote(model, provider.get("id"), pt, ct, cache)
     ctx = context_parts(rec)
     by_plugin = compact_stats(rec)
     context = (rec.get("agent") or {}).get("current_context_tokens")
@@ -269,7 +259,7 @@ def details(rec, config):
             "total_tokens": tt,
             "cached_tokens": cache,
             "source": source,
-            "cost": price,
+            **quote.fields(),
         },
     }
 
@@ -283,6 +273,7 @@ def _empty_count(name):
         "output": 0,
         "cache": 0,
         "priced": 0,
+        "per_call_records": 0,
         "cost": 0.0,
         "issues": 0,
         "with_output": 0,
@@ -301,7 +292,7 @@ def _finish_count(d):
     d["first_ms"] = percentile(d.pop("first"), 0.5)
     d["avg_ms"] = round(sum(durations) / len(durations)) if durations else None
     d["max_ms"] = max(durations) if durations else None
-    d["cost"] = round(d["cost"], 8)
+    d["cost"] = round(d["cost"], 9)
     return d
 
 
@@ -312,7 +303,7 @@ def dashboard(store, window="7d", model=""):
     now = time.time()
     days = WINDOWS[window]
     since = now - days * 86400 if days else 0
-    prices = privacy.effective_prices(store.config)
+    prices = Pricing(dict(store.config))
     overall, models, sessions = _empty_count("全部"), {}, {}
     tools, plugins, series = {}, {}, {}
     catalog_counts = collections.Counter()
@@ -329,7 +320,7 @@ def dashboard(store, window="7d", model=""):
         cursor = conn.execute(
             "SELECT r.id, r.ts, r.model, r.umo, r.sender_name, r.has_output, r.duration_ms, r.prompt_tokens,"
             " r.completion_tokens, r.total_tokens, r.tool_count, r.truncated, r.input_chars, r.change_count,"
-            " a.stats, a.catalog FROM records r LEFT JOIN trace_aux a ON a.record_id=r.id "
+            " r.provider_id, a.stats, a.catalog FROM records r LEFT JOIN trace_aux a ON a.record_id=r.id "
             f"WHERE {where} ORDER BY r.ts",
             args,
         )
@@ -348,7 +339,8 @@ def dashboard(store, window="7d", model=""):
                 flags[flag] += 1
             if r["catalog"]:
                 catalog_counts[r["catalog"]] += 1
-            price = cost(prices, name, pt, ct, cache)
+            quote = prices.quote(name, r["provider_id"], pt, ct, cache)
+            price = quote.cost
             key = datetime.fromtimestamp(r["ts"]).strftime(
                 "%Y-%m-%d %H:00" if days in (1, 3) else "%Y-%m-%d"
             )
@@ -368,6 +360,7 @@ def dashboard(store, window="7d", model=""):
                 if cache is not None:
                     d["cache_inputs"] += pt or 0
                 d["priced"] += int(price is not None)
+                d["per_call_records"] += int(quote.mode == "per_call")
                 d["cost"] += price or 0
                 d["issues"] += int(bool(aux.get("flags")))
                 d["with_output"] += r["has_output"]
@@ -389,6 +382,10 @@ def dashboard(store, window="7d", model=""):
                 sessions[session]["sender"] = r["sender_name"]
             pmap = aux.get("p") or {}
             denominator = max(1, sum(p[2] for p in pmap.values()), pt or 0)
+            input_cost = (
+                prices.quote(name, r["provider_id"], pt, 0, cache).cost
+                if pmap and price is not None else None
+            )
             for p, (changes, chars, estimate, repeats) in pmap.items():
                 d = plugins.setdefault(
                     p,
@@ -415,7 +412,7 @@ def dashboard(store, window="7d", model=""):
                 d["last_ts"] = r["ts"]
                 if price is not None:
                     d["priced"] += 1
-                    d["cost"] += (cost(prices, name, pt, 0, cache) or 0) * estimate / denominator
+                    d["cost"] += (input_cost or 0) * estimate / denominator
             for tool, elapsed, err, repeated, sz, streak in aux.get("t", []):
                 d = tools.setdefault(tool, _init_tool(tool))
                 d["calls"] += 1
@@ -463,7 +460,8 @@ def dashboard(store, window="7d", model=""):
         "tools": sorted(tools.values(), key=lambda t: (-t["calls"], -t["exposed"])),
         "indexed": indexed,
         "pending_index": pending_index,
-        "currency": store.config.get("currency", "CNY"),
+        "currency": prices.currency,
+        "pricing_warnings": prices.warnings,
         "storage_bytes": store._storage_bytes(),
         "fts5_enabled": store._has_fts5,
     }

@@ -1,221 +1,424 @@
 {
-  "enabled": {
-    "type": "bool",
-    "description": "总开关",
-    "hint": "控制是否捕获并记录 LLM 请求与响应，也支持在 Dashboard 或通过 /llmtrace on|off 动态切换",
-    "default": true
+  "capture": {
+    "type": "object",
+    "description": "对话采集",
+    "hint": "选择哪些内容会写进新记录。想完整回看对话和插件改动，保留默认设置即可。",
+    "collapsed": false,
+    "items": {
+      "enabled": {
+        "type": "bool",
+        "description": "记录新对话",
+        "hint": "暂停后仍可查阅历史记录。模型请求统计和报错通知独立运行。",
+        "default": true
+      },
+      "capture_profile": {
+        "type": "string",
+        "description": "记录详细程度",
+        "hint": "完整和限时调试不按大小截断。隐私规则和输入、输出开关始终生效。",
+        "default": "full",
+        "options": [
+          "full",
+          "standard",
+          "lean"
+        ],
+        "labels": [
+          "完整 · 保留正文和结构",
+          "标准 · 超出上限时裁剪",
+          "精简 · 仅保留摘要"
+        ],
+        "subtitles": [
+          "适合回看历史、工具调用和插件改动",
+          "适合限制单条记录占用的空间",
+          "不保留完整上下文和工具明细"
+        ]
+      },
+      "max_record_size_kb": {
+        "type": "int",
+        "description": "标准模式单条上限（KiB）",
+        "hint": "0 表示不限大小。被裁剪的记录会标记，事后无法补回缺失内容。",
+        "default": 200,
+        "min": 0,
+        "max": 1048576,
+        "integer": true,
+        "condition": {
+          "capture_profile": "standard"
+        }
+      },
+      "capture_input": {
+        "type": "bool",
+        "description": "保存模型输入",
+        "hint": "记录提示词、历史消息和可用工具等内容。关闭后无法回看本次输入。",
+        "default": true
+      },
+      "capture_output": {
+        "type": "bool",
+        "description": "保存模型输出",
+        "hint": "记录模型原始回复，以及可获取的处理与发送阶段。关闭后仅保留已开启的输入采集。",
+        "default": true
+      },
+      "attribution_mode": {
+        "type": "string",
+        "description": "插件归属分析",
+        "hint": "逐步追踪能区分多个插件先后修改同一段内容的情况。此项不影响按发起插件统计请求次数。",
+        "default": "trace",
+        "options": [
+          "trace",
+          "diff",
+          "off"
+        ],
+        "labels": [
+          "逐步追踪（推荐）",
+          "仅比较首尾差异",
+          "关闭归属分析"
+        ]
+      }
+    }
   },
-  "capture_input": {
-    "type": "bool",
-    "description": "是否记录发送给模型的输入",
-    "default": true
+  "privacy": {
+    "type": "object",
+    "description": "隐私与排除",
+    "hint": "只影响之后的采集。排除的会话仍计入 AstrBot 原生请求统计，插件会遮盖其会话标识。",
+    "collapsed": true,
+    "items": {
+      "mask_secrets": {
+        "type": "bool",
+        "description": "遮盖常见密钥和凭据",
+        "hint": "建议开启。规则无法识别所有隐私信息，分享前仍需检查正文和工具结果。",
+        "default": true
+      },
+      "exclude_private": {
+        "type": "bool",
+        "description": "跳过私聊",
+        "hint": "开启后不再保存私聊的对话记录。群聊可单独排除。",
+        "default": false
+      },
+      "exclude_groups": {
+        "type": "text",
+        "description": "跳过这些群",
+        "hint": "每行一个群号，也可用逗号分隔。留空表示不按群号排除。",
+        "default": ""
+      },
+      "exclude_sessions": {
+        "type": "text",
+        "description": "跳过这些会话",
+        "hint": "从记录详情复制完整会话标识（UMO），每行一个或用逗号分隔。留空表示不按会话排除。",
+        "default": ""
+      },
+      "hidden_tools": {
+        "type": "text",
+        "description": "隐藏工具参数",
+        "hint": "每行一个工具名，也可用逗号分隔。填 * 隐藏全部工具的参数。设置后不再附加原始响应对象。",
+        "default": ""
+      }
+    }
   },
-  "capture_output": {
-    "type": "bool",
-    "description": "是否记录模型原始输出（AstrBot 与其他插件处理之前）",
-    "default": true
+  "pricing": {
+    "type": "object",
+    "description": "模型计价与上下文",
+    "hint": "在「模型分析」按原生请求逐次估价。改价会重算所选时段的历史费用，不会产生扣款。",
+    "collapsed": true,
+    "items": {
+      "currency": {
+        "type": "string",
+        "description": "价格单位",
+        "hint": "所有价格使用同一币种。更改此项只更新显示单位，不会自动换汇。",
+        "default": "CNY",
+        "options": [
+          "CNY",
+          "USD",
+          "EUR",
+          "JPY",
+          "HKD",
+          "TWD"
+        ],
+        "labels": [
+          "人民币（CNY）",
+          "美元（USD）",
+          "欧元（EUR）",
+          "日元（JPY）",
+          "港币（HKD）",
+          "新台币（TWD）"
+        ]
+      },
+      "per_call_prices": {
+        "type": "template_list",
+        "description": "按次计价的模型",
+        "hint": "每个模型添加一条。指定服务商的规则优先，其次匹配同名通用规则。命中按次规则就不再叠加 Token 费用。",
+        "default": [],
+        "templates": {
+          "per_call": {
+            "name": "单模型按次计价",
+            "hint": "按一次原生模型请求计价，不依赖 Token 用量。",
+            "display_item": "model",
+            "hide_hint_in_list": true,
+            "items": {
+              "model": {
+                "type": "string",
+                "description": "模型名",
+                "hint": "从「模型分析 → 逐次明细」复制完整模型名，区分大小写。请勿填写 *。",
+                "default": ""
+              },
+              "price": {
+                "type": "float",
+                "description": "每次请求单价",
+                "hint": "例如每次 2 分钱，在人民币下填 0.02。允许填 0 表示免费，最多 9 位小数。",
+                "default": 0,
+                "min": 0,
+                "max": 1000000000
+              },
+              "provider": {
+                "type": "string",
+                "description": "限定服务商（可选）",
+                "hint": "填写逐次明细中的服务商 ID，留空适用于所有同名模型。同一模型和服务商组合只填一次。",
+                "default": ""
+              },
+              "charge": {
+                "type": "string",
+                "description": "哪些请求收费",
+                "hint": "选「每次尝试」时，失败和中断也收费。每次重试单独判断，流式分片不会重复收费。",
+                "default": "completed",
+                "options": [
+                  "completed",
+                  "all"
+                ],
+                "labels": [
+                  "仅成功完成",
+                  "每次尝试"
+                ]
+              }
+            }
+          }
+        }
+      },
+      "price_table": {
+        "type": "text",
+        "description": "每百万 Token 价格表（JSON）",
+        "hint": "按完整模型名设置，例如 {\"示例模型\":{\"input\":2,\"output\":6,\"cached\":0.5,\"limit\":128000}}。input 和 output 必填，cached 为缓存输入价，limit 为该模型上下文上限。* 为通用规则，{} 表示不按 Token 估价。",
+        "default": "{}"
+      },
+      "context_window": {
+        "type": "int",
+        "description": "默认上下文窗口（Token）",
+        "hint": "优先使用模型价格表中的 limit，其次使用框架提供的上限，再使用这里的值。填 0 时缺少上限就显示未知。",
+        "default": 0,
+        "min": 0,
+        "max": 100000000,
+        "integer": true
+      }
+    }
   },
-  "attribution_mode": {
-    "type": "string",
-    "description": "插件归属标注模式",
-    "hint": "trace 观察事件内各插件的修改，diff 仅比较首尾，off 关闭归属分析",
-    "options": [
-      "trace",
-      "diff",
-      "off"
-    ],
-    "default": "trace"
+  "alerts": {
+    "type": "object",
+    "description": "模型报错通知",
+    "hint": "可在「异常中心 → 模型报错」先试算提醒次数，再选择机器人和接收人。通知不附带聊天正文。",
+    "collapsed": true,
+    "items": {
+      "alerts_enabled": {
+        "type": "bool",
+        "description": "启用管理员私信",
+        "hint": "同一服务商和模型集中报错时提醒一位管理员。开启后从新请求开始检查，不补发旧报错。",
+        "default": false
+      },
+      "alerts_bot": {
+        "type": "string",
+        "description": "发送机器人 ID",
+        "hint": "选择支持主动私信的机器人，填写它在 AstrBot 中的实例 ID。也可以到插件视图直接选择。",
+        "default": "",
+        "condition": {
+          "alerts_enabled": true
+        }
+      },
+      "alerts_admin": {
+        "type": "string",
+        "description": "接收人账号",
+        "hint": "填写一位 AstrBot 管理员的个人账号。使用 QQ 时填个人 QQ 号，请勿填群号或机器人号码。",
+        "default": "",
+        "condition": {
+          "alerts_enabled": true
+        },
+        "secret": true
+      },
+      "alerts_preset": {
+        "type": "string",
+        "description": "提醒灵敏度",
+        "hint": "最近 5 分钟的错误率须达到 50%，并满足所选错误次数。中断不参与计算，同一故障 30 分钟内不重复提醒。",
+        "default": "balanced",
+        "options": [
+          "sensitive",
+          "balanced",
+          "quiet"
+        ],
+        "condition": {
+          "alerts_enabled": true
+        },
+        "labels": [
+          "敏感 · 至少 3 次错误",
+          "均衡 · 至少 6 次错误",
+          "安静 · 至少 10 次错误"
+        ]
+      },
+      "alerts_recovery": {
+        "type": "bool",
+        "description": "恢复时再提醒一次",
+        "hint": "连续成功至少 3 次且最近 5 分钟无新错误时，通知此前收到报错提醒的管理员。",
+        "default": false,
+        "condition": {
+          "alerts_enabled": true
+        }
+      }
+    }
   },
-  "storage_dir": {
-    "type": "string",
-    "description": "记录存储目录（留空则使用 StarTools 标准插件数据目录）",
-    "default": "",
-    "hint": "更改后请重载插件。建议使用默认目录。"
+  "cleanup": {
+    "type": "object",
+    "description": "自动清理",
+    "hint": "收藏始终跳过。保留天数、条数和容量限制也用于手动按策略清理，不影响原生请求统计。",
+    "collapsed": true,
+    "items": {
+      "auto_cleanup_enabled": {
+        "type": "bool",
+        "description": "定时清理记录",
+        "hint": "关闭后停止自动清理，仍可在「存储与配置」手动执行。",
+        "default": true
+      },
+      "auto_cleanup_interval_days": {
+        "type": "int",
+        "description": "执行间隔（天）",
+        "hint": "1 表示每天执行，3 表示每隔 3 天执行。",
+        "default": 1,
+        "min": 1,
+        "max": 365,
+        "integer": true,
+        "condition": {
+          "auto_cleanup_enabled": true
+        }
+      },
+      "auto_cleanup_time": {
+        "type": "string",
+        "description": "执行时间（服务器时区）",
+        "hint": "使用 24 小时制，例如 04:00 表示服务器当地时间凌晨 4 点。",
+        "default": "04:00",
+        "condition": {
+          "auto_cleanup_enabled": true
+        }
+      },
+      "auto_cleanup_vacuum": {
+        "type": "bool",
+        "description": "清理后回收磁盘空间",
+        "hint": "仅在本次自动清理删除了记录时压缩数据库。压缩期间写入会暂缓，建议选空闲时段。",
+        "default": false,
+        "condition": {
+          "auto_cleanup_enabled": true
+        }
+      },
+      "retention_days": {
+        "type": "int",
+        "description": "普通记录保留天数",
+        "hint": "0 表示不按时间清理。条数和容量限制仍会生效。",
+        "default": 30,
+        "min": 0,
+        "max": 3650,
+        "integer": true
+      },
+      "error_retention_days": {
+        "type": "int",
+        "description": "异常记录保留天数",
+        "hint": "0 表示沿用普通记录的保留天数。需要多留几天排查问题时，可单独调高此值。",
+        "default": 0,
+        "min": 0,
+        "max": 3650,
+        "integer": true
+      },
+      "max_records": {
+        "type": "int",
+        "description": "最多保留记录数",
+        "hint": "0 表示不限。超出后从最早的非收藏记录开始清理，包括异常记录。",
+        "default": 10000,
+        "min": 0,
+        "max": 1000000,
+        "integer": true
+      },
+      "max_disk_mb": {
+        "type": "int",
+        "description": "数据库容量目标（MiB）",
+        "hint": "0 表示不限。按有效数据页估算，不含备份。清理后可压缩数据库回收空闲空间。",
+        "default": 0,
+        "min": 0,
+        "max": 1048576,
+        "integer": true
+      }
+    }
   },
-  "retention_days": {
-    "type": "int",
-    "description": "记录保留天数（0 表示永久保留，超过保留期的记录会被后台自动清理）",
-    "default": 30
+  "advanced": {
+    "type": "object",
+    "description": "高级采集与限时调试",
+    "hint": "需要排查某个会话时，可在「存储与配置 → 指定会话限时调试」直接选择时长。",
+    "collapsed": true,
+    "items": {
+      "capture_reasoning": {
+        "type": "bool",
+        "description": "保存服务商返回的思考字段",
+        "hint": "只保存服务商实际提供的字段。关闭后也会停存附加的原始响应对象。",
+        "default": true
+      },
+      "store_raw_completion": {
+        "type": "bool",
+        "description": "附加服务商原始响应对象",
+        "hint": "可能占用较多空间并包含敏感信息。隐藏工具参数或关闭思考字段时不会附加。",
+        "default": false,
+        "condition": {
+          "capture_reasoning": true
+        }
+      },
+      "flush_timeout_sec": {
+        "type": "int",
+        "description": "等待回复的最长时间（秒）",
+        "hint": "超过时限仍未收到回复，已采集的输入会独立保存。工具较慢时可适当增加。",
+        "default": 600,
+        "min": 5,
+        "max": 86400,
+        "integer": true
+      },
+      "debug_session": {
+        "type": "string",
+        "description": "限时调试的会话标识（UMO）",
+        "hint": "仅对指定会话完整采集并尝试附加原始响应。留空不启用，排除规则和采集开关仍然有效。",
+        "default": ""
+      },
+      "debug_until": {
+        "type": "int",
+        "description": "调试截止时间（Unix 秒）",
+        "hint": "填写到期时刻的时间戳，单位为秒。填 0 或时间已过则使用原采集模式。",
+        "default": 0,
+        "min": 0,
+        "max": 32503680000,
+        "integer": true
+      }
+    }
   },
-  "auto_cleanup_enabled": {
-    "type": "bool",
-    "description": "启用定时自动清理",
-    "hint": "开启后将按下方设置的间隔天数与执行时间自动清理过期/超量记录（也可在 WebUI 的维护设置中随时开关与调整）",
-    "default": true
-  },
-  "auto_cleanup_interval_days": {
-    "type": "int",
-    "description": "自动清理间隔（天）",
-    "hint": "每隔多少天自动执行一次清理，1 表示每天执行，3 表示每 3 天执行一次",
-    "default": 1
-  },
-  "auto_cleanup_time": {
-    "type": "string",
-    "description": "自动清理执行时间（HH:MM）",
-    "hint": "24 小时制本地时间，例如 04:00 表示凌晨 4 点执行自动清理",
-    "default": "04:00"
-  },
-  "auto_cleanup_vacuum": {
-    "type": "bool",
-    "description": "自动清理后压缩数据库（VACUUM）",
-    "hint": "当单次自动清理删除了记录时，自动回收 SQLite 空闲空间",
-    "default": false
-  },
-  "max_records": {
-    "type": "int",
-    "description": "最大记录条数（0 表示不限制，超过后自动清理最旧的记录）",
-    "default": 10000
-  },
-  "max_record_size_kb": {
-    "type": "int",
-    "description": "仅标准模式的单条上限（KiB，0 不限）。完整或调试模式不按此截断",
-    "default": 200
-  },
-  "compress": {
-    "type": "bool",
-    "description": "压缩 SQLite 记录正文和共享片段",
-    "default": true
-  },
-  "store_raw_completion": {
-    "type": "bool",
-    "description": "同时存储 provider 返回的原始响应对象（体积较大，默认关闭）",
-    "default": false
-  },
-  "flush_timeout_sec": {
-    "type": "int",
-    "description": "等待输出关联的超时秒数，超时或事件异常结束时输入记录会独立落盘",
-    "default": 600
-  },
-  "enable_webapi": {
-    "type": "bool",
-    "description": "是否启用 Dashboard 查看与管理 API",
-    "default": true
-  },
-  "capture_profile": {
-    "type": "string",
-    "description": "采集模式",
-    "default": "full",
-    "hint": "full 完整保留文字和结构，standard 按上限裁剪并标注，lean 仅保留摘要。指定会话限时调试请在插件页面开启",
-    "options": [
-      "full",
-      "standard",
-      "lean"
-    ]
-  },
-  "capture_reasoning": {
-    "type": "bool",
-    "description": "记录服务商明确返回的推理摘要或思考字段",
-    "default": true,
-    "hint": "关闭时同时禁用附加原始对象，避免通过其他字段重复记录"
-  },
-  "mask_secrets": {
-    "type": "bool",
-    "description": "自动遮盖常见密钥和凭据",
-    "default": true,
-    "hint": "仅影响新采集，规则匹配无法识别所有隐私信息"
-  },
-  "exclude_private": {
-    "type": "bool",
-    "description": "跳过私聊",
-    "default": false
-  },
-  "exclude_groups": {
-    "type": "string",
-    "description": "不采集的群号",
-    "default": "",
-    "hint": "以逗号或换行分隔"
-  },
-  "exclude_sessions": {
-    "type": "string",
-    "description": "不采集的完整会话 UMO",
-    "default": "",
-    "hint": "以逗号或换行分隔"
-  },
-  "hidden_tools": {
-    "type": "string",
-    "description": "隐藏指定工具的调用参数",
-    "default": "",
-    "hint": "逗号或换行分隔的工具名称，* 表示全部。启用后不保存附加原始对象"
-  },
-  "error_retention_days": {
-    "type": "int",
-    "description": "异常记录保留天数",
-    "default": 0,
-    "hint": "0 沿用普通记录策略，收藏始终免于策略清理"
-  },
-  "max_disk_mb": {
-    "type": "int",
-    "description": "策略清理的数据库容量目标（MiB）",
-    "default": 0,
-    "hint": "0 不限。按有效页估算，收藏不清理。回收空闲页需执行 VACUUM"
-  },
-  "context_window": {
-    "type": "int",
-    "description": "默认上下文窗口（Token）",
-    "default": 0,
-    "hint": "0 表示使用框架可用数据，不清楚时显示未知"
-  },
-  "price_table": {
-    "type": "string",
-    "description": "每百万 Token 价格表",
-    "default": "{}",
-    "hint": "JSON 对象，每个模型提供 input、output，可选 cached 和 limit，* 为通用规则"
-  },
-  "currency": {
-    "type": "string",
-    "description": "估价币种",
-    "default": "CNY",
-    "hint": "只改变展示单位，不换汇",
-    "options": [
-      "CNY",
-      "USD",
-      "EUR",
-      "JPY",
-      "HKD",
-      "TWD"
-    ]
-  },
-  "debug_session": {
-    "type": "string",
-    "description": "限时调试的完整会话 UMO",
-    "default": "",
-    "hint": "建议从插件页面指定会话开启。留空不生效"
-  },
-  "debug_until": {
-    "type": "int",
-    "description": "限时调试到期时间（Unix 秒）",
-    "default": 0,
-    "hint": "建议从插件页面设置，过期自动恢复原采集模式"
-  },
-  "alerts_enabled": {
-    "type": "bool",
-    "description": "启用模型报错通知",
-    "default": false,
-    "hint": "推荐在插件视图的「异常中心 → 模型报错」设置。仅读取 AstrBot 的逐次请求统计，独立于对话采集。"
-  },
-  "alerts_bot": {
-    "type": "string",
-    "description": "发送通知的机器人实例 ID",
-    "default": "",
-    "hint": "请在插件视图中选择已启用且支持主动私信的机器人。"
-  },
-  "alerts_admin": {
-    "type": "string",
-    "description": "接收私信的一个管理员账号",
-    "default": "",
-    "hint": "须在 AstrBot 管理员列表中。QQ 机器人请填管理员的个人 QQ 号。此处不要填群号。"
-  },
-  "alerts_preset": {
-    "type": "string",
-    "description": "提醒灵敏度",
-    "options": ["sensitive", "balanced", "quiet"],
-    "default": "balanced",
-    "hint": "同服务商同模型 5 分钟错误率至少 50%，敏感、均衡、安静分别要求至少 3、6、10 次报错。"
-  },
-  "alerts_recovery": {
-    "type": "bool",
-    "description": "确认恢复后再提醒一次",
-    "default": false,
-    "hint": "至少连续成功 3 次且最近 5 分钟无新错误；仅通知此前收到该报错提醒的管理员。"
+  "storage": {
+    "type": "object",
+    "description": "存储与页面接口",
+    "hint": "通常保持默认即可。更改目录前请先备份数据，确认新目录可写。",
+    "collapsed": true,
+    "items": {
+      "compress": {
+        "type": "bool",
+        "description": "压缩记录正文",
+        "hint": "压缩新写入数据库的正文和共享片段，减少磁盘占用，不裁剪内容。",
+        "default": true
+      },
+      "storage_dir": {
+        "type": "string",
+        "description": "自定义数据目录",
+        "hint": "留空使用 AstrBot 的插件数据目录。修改后重载生效，已有记录不会自动搬到新目录。",
+        "default": ""
+      },
+      "enable_webapi": {
+        "type": "bool",
+        "description": "启用插件页面接口",
+        "hint": "关闭后插件视图将无法读取记录和管理设置。可回到这里重新开启。",
+        "default": true
+      }
+    }
   }
 }

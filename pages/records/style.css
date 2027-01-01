@@ -2734,6 +2734,190 @@ dialog::backdrop {
 #settingsForm .switch-label input {
   min-width: 34px;
 }
+.settings-section {
+  scroll-margin-block-start: 15px;
+}
+.settings-section .panel-head,
+.settings-section .panel-head h2 {
+  width: 100%;
+}
+.settings-section .section-toggle {
+  display: grid;
+  grid-template-columns: auto 1fr auto auto;
+  align-items: center;
+  width: 100%;
+  gap: 10px;
+  text-align: left;
+  padding: 5px 0;
+  min-height: 32px;
+  font-size: inherit;
+  color: var(--ink);
+}
+.settings-section .section-toggle:hover {
+  color: var(--accent);
+  background: transparent;
+}
+.section-status {
+  font-size: 12px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.section-pending .section-name::after {
+  content: "待保存";
+  font-size: 11px;
+  color: var(--accent);
+  font-weight: 500;
+  background: var(--tint);
+  padding: 2px 6px;
+  border-radius: 5px;
+  margin-left: 8px;
+  display: inline-block;
+}
+.section-pending .section-status {
+  visibility: hidden;
+}
+#shell[data-page="settings"] ~ #notices {
+  bottom: 86px;
+}
+.section-toggle[aria-expanded="true"] > svg:last-child {
+  transform: rotate(180deg);
+}
+.section-toggle[aria-expanded="true"] .section-status {
+  visibility: hidden;
+}
+.rate-editor {
+  padding-block: 16px;
+  border-block: 1px solid var(--line);
+}
+.rate-list, .rate-row, .rate-fields {
+  display: grid;
+  gap: 12px;
+}
+.rate-row, .rate-blank {
+  border: 1px solid var(--line);
+  background: var(--layer);
+  border-radius: 12px;
+  padding: 14px;
+}
+.rate-row {
+  padding-bottom: 9px;
+  gap: 7px;
+}
+.rate-blank {
+  color: var(--muted);
+  font-size: 13px;
+  border-style: dashed;
+  text-align: center;
+}
+.rate-fields {
+  grid-template-columns: 1.45fr 1.1fr 1fr minmax(196px, 1.15fr);
+}
+.rate-amount {
+  position: relative;
+}
+.rate-amount input {
+  padding-right: 45px;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.rate-amount input::-webkit-inner-spin-button {
+  appearance: none;
+}
+.rate-amount .muted {
+  position: absolute;
+  top: 50%;
+  right: 11px;
+  transform: translateY(-50%);
+  font-size: 12px;
+  pointer-events: none;
+}
+.rate-preview {
+  font-size: 13px;
+  color: var(--accent);
+}
+.rate-preview.rate-error {
+  color: var(--bad);
+}
+.rate-row [aria-invalid="true"]:not(:focus) {
+  border-color: var(--bad);
+}
+.price-strip, .price-total, .price-split {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+}
+.price-strip {
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--panel);
+  font-size: 13px;
+}
+.price-strip .price-total {
+  gap: 9px;
+}
+.price-total strong {
+  font-size: 16px;
+}
+.price-split {
+  flex: 1;
+  color: var(--dim);
+  font-variant-numeric: tabular-nums;
+}
+.price-split span {
+  border-left: 1px solid var(--line);
+  padding-left: 14px;
+}
+.price-strip button {
+  margin-left: auto;
+}
+@media (max-width: 1100px) {
+  .rate-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 740px) {
+  .price-strip {
+    padding: 9px 12px;
+    gap: 5px 8px;
+  }
+  .price-split {
+    order: 1;
+    flex: 1 0 100%;
+    font-size: 12px;
+  }
+  .price-split:empty {
+    display: none;
+  }
+  .price-split span {
+    padding-left: 0;
+    border: none;
+  }
+  .settings-section .section-toggle {
+    grid-template-columns: auto 1fr auto;
+    gap: 3px 9px;
+  }
+  .section-status {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .section-toggle[aria-expanded="true"] .section-status {
+    display: none;
+  }
+  .section-toggle > svg:last-child {
+    grid-column: 3;
+    grid-row: 1;
+  }
+}
+@media (max-width: 530px) {
+  .rate-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rate-row {
+    padding: 12px 12px 7px;
+  }
+}
 #issueList {
   display: grid;
   gap: 6px;
